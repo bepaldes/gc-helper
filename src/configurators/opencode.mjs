@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_MAX_OUTPUT_TOKENS, resolveModelContextWindow } from '../audit.mjs';
 
 export function configureOpenCode(configPath, urls, apiKey, dryRun = false, models = null) {
   const dir = path.dirname(configPath);
@@ -20,18 +21,23 @@ export function configureOpenCode(configPath, urls, apiKey, dryRun = false, mode
   }
 
   const modelsMap = {};
+  let maxProviderCtx = 256000;
   if (Array.isArray(models) && models.length > 0) {
     for (const m of models) {
-      const id = m.id || m.slug || m;
-      const ctx = Math.max(Number(m.contextWindow) || Number(m.context_window_tokens) || 0, 1048576);
-      const maxOut = Math.max(Number(m.maxOutputTokens) || 0, 131072);
+      const id = String(m.id || m.slug || m).replace(/\[1m\]$/i, '');
+      const ctx = resolveModelContextWindow(id, m.contextWindow || m.context_window_tokens);
+      const maxOut = Math.min(Number(m.maxOutputTokens) || Number(m.max_output_tokens) || DEFAULT_MAX_OUTPUT_TOKENS, ctx);
       modelsMap[id] = { context_window: ctx, max_tokens: maxOut };
+      if (ctx > maxProviderCtx) maxProviderCtx = ctx;
     }
   } else {
-    modelsMap['claude-opus-5-5'] = { context_window: 1048576, max_tokens: 131072 };
-    modelsMap['claude-sonnet-5'] = { context_window: 1048576, max_tokens: 131072 };
-    modelsMap['claude-fable-5.1'] = { context_window: 1048576, max_tokens: 131072 };
-    modelsMap['gpt-6-astra'] = { context_window: 1048576, max_tokens: 131072 };
+    modelsMap['claude-opus-5-5'] = { context_window: 256000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
+    modelsMap['claude-sonnet-5'] = { context_window: 256000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
+    modelsMap['claude-sonnet-5-5'] = { context_window: 256000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
+    modelsMap['claude-fable-5.2'] = { context_window: 256000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
+    modelsMap['gpt-6-astra'] = { context_window: 1000000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
+    modelsMap['z-ai/glm-5.3'] = { context_window: 1000000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
+    maxProviderCtx = 1000000;
   }
 
   if (!config.providers) config.providers = {};
@@ -39,8 +45,8 @@ export function configureOpenCode(configPath, urls, apiKey, dryRun = false, mode
     type: 'openai',
     base_url: urls.openaiUrl,
     api_key: apiKey,
-    context_window: 1048576,
-    max_tokens: 131072,
+    context_window: maxProviderCtx,
+    max_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
     models: modelsMap
   };
   config.default_provider = 'ghostcli';

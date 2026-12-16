@@ -5,8 +5,10 @@ import os from 'node:os';
 export const OPEN_DESIGN_ROUTE_MODELS = [
   'claude-opus-5-5',
   'claude-sonnet-5',
-  'claude-fable-5.1',
+  'claude-sonnet-5-5',
+  'claude-fable-5.2',
   'gpt-6-astra',
+  'z-ai/glm-5.3',
   'claude-opus-4-6',
   'claude-sonnet-4-6'
 ];
@@ -67,13 +69,8 @@ export function configureOpenDesign(configPath, urls, apiKey, dryRun = false, op
     ? { ...existingRoutesDoc.routes }
     : {};
 
-  if (!models) {
-    delete routes['z-ai/glm-5.3'];
-    delete routes['glm-5.3'];
-  }
-
   const targetModelList = (Array.isArray(models) && models.length > 0)
-    ? models.map(m => m.id || m.slug || m)
+    ? models.map(m => String(m.id || m.slug || m).replace(/\[1m\]$/i, ''))
     : OPEN_DESIGN_ROUTE_MODELS;
 
   const orderedRoutes = {};
@@ -127,12 +124,12 @@ export function configureOpenDesign(configPath, urls, apiKey, dryRun = false, op
     ? appConfig.agentModels
     : {};
   const claudeModelCfg = sanitizeObjectKeys(existingModels.claude, ALLOWED_MODEL_KEYS);
-  if (!claudeModelCfg.model || claudeModelCfg.model === 'glm-5.3' || claudeModelCfg.model === 'z-ai/glm-5.3') {
+  if (!claudeModelCfg.model) {
     claudeModelCfg.model = 'claude-opus-5-5';
   }
 
   const codexModelCfg = sanitizeObjectKeys(existingModels.codex, ALLOWED_MODEL_KEYS);
-  if (!codexModelCfg.model || codexModelCfg.model === 'glm-5.3' || codexModelCfg.model === 'z-ai/glm-5.3') {
+  if (!codexModelCfg.model) {
     codexModelCfg.model = 'gpt-6-astra';
   }
   if (!codexModelCfg.reasoning) {

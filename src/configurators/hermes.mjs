@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { CLAUDE_MAX_CONTEXT_WINDOW, isClaudeModel, resolveModelContextWindow } from '../audit.mjs';
 
 export function configureHermes(configPath, urls, apiKey, dryRun = false, models = null) {
   const dir = path.dirname(configPath);
@@ -21,23 +22,20 @@ export function configureHermes(configPath, urls, apiKey, dryRun = false, models
   const rawList = (Array.isArray(models) && models.length > 0)
     ? models
     : [
-        { id: 'claude-opus-5-5', contextWindow: 1000000 },
-        { id: 'claude-sonnet-5', contextWindow: 1000000 },
-        { id: 'claude-fable-5.1', contextWindow: 1000000 },
-        { id: 'gpt-6-astra', contextWindow: 1000000 }
+        { id: 'claude-opus-5-5', contextWindow: 256000 },
+        { id: 'claude-sonnet-5', contextWindow: 256000 },
+        { id: 'claude-sonnet-5-5', contextWindow: 256000 },
+        { id: 'claude-fable-5.2', contextWindow: 256000 },
+        { id: 'gpt-6-astra', contextWindow: 1000000 },
+        { id: 'z-ai/glm-5.3', contextWindow: 1000000 }
       ];
 
   for (const m of rawList) {
-    const baseId = (m.id || m.slug || m).replace(/\[1m\]$/i, '');
-    const ctx = m.contextWindow || m.context_window_tokens || 1000000;
+    const baseId = String(m.id || m.slug || m).replace(/\[1m\]$/i, '');
+    const ctx = resolveModelContextWindow(baseId, m.contextWindow || m.context_window_tokens);
     if (!seenIds.has(baseId)) {
       seenIds.add(baseId);
       uniqueModelEntries.push(`      ${baseId}:\n        context_length: ${ctx}`);
-    }
-    const suffixedId = `${baseId}[1m]`;
-    if (!seenIds.has(suffixedId)) {
-      seenIds.add(suffixedId);
-      uniqueModelEntries.push(`      ${suffixedId}:\n        context_length: ${ctx}`);
     }
   }
 
@@ -66,11 +64,15 @@ ${modelsBlock}
       // Ensure base_url under ghostcli uses openaiUrl (https://ghostcli.cloud/v1)
       content = content.replace(/(ghostcli:\s*\r?\n(?:[ \t]+[^\r\n]+\r?\n)*?[ \t]*base_url:\s*)[^\r\n]+/m, `$1"${urls.openaiUrl}"`);
 
-      // Upgrade any lower context_length values to 1000000
-      content = content.replace(/^([ \t]*context_length:\s*)(\d+)/gm, (match, prefix, val) => {
+      // Cap Claude model context_length values exceeding 256K while preserving non-Claude model limits
+      content = content.replace(/^([ \t]+)(claude-[^\s:]+):\s*(\r?\n)([ \t]*context_length:\s*)(\d+)/gim, (match, indent, modelId, nl, prefix, val) => {
         const num = Number(val);
-        return num < 1000000 ? `${prefix}1000000` : match;
+        return (isClaudeModel(modelId) && (num > CLAUDE_MAX_CONTEXT_WINDOW || num <= 0))
+          ? `${indent}${modelId}:${nl}${prefix}${CLAUDE_MAX_CONTEXT_WINDOW}`
+          : match;
       });
+      // Strip deprecated [1m] entries under models: if present
+      content = content.replace(/^[ \t]+[^\r\n]+\[1m\]:\s*\r?\n(?:[ \t]+context_length:\s*\d+\s*\r?\n?)?/gim, '');
       if (Array.isArray(models) && models.length > 0) {
         if (/^[ \t]*models:\s*$/m.test(content)) {
           content = content.replace(/^([ \t]*models:\s*\r?\n)(?:[ \t]+[^\r\n]+\r?\n)*/m, `${modelsBlock}\n`);
@@ -88,13 +90,14 @@ ${modelsBlock}
     // Update root model section base_url if present and pointing to ghostcli
     content = content.replace(/(^[ \t]*model:\s*\r?\n(?:[ \t]+[^\r\n]+\r?\n)*?[ \t]*base_url:\s*)[^\r\n]+/m, `$1"${urls.openaiUrl}"`);
 
-    // Ensure model aliases include glm and glm-flash if model_aliases section exists
+    // Ensure model aliases include glm and glm-flash without [1m] suffix if model_aliases section exists
     if (content.includes('model_aliases:')) {
+      content = content.replace(/model:\s*"([^"]+)\[1m\]"/gi, 'model: "$1"');
       if (!content.includes('glm:')) {
-        content = content.replace('model_aliases:', 'model_aliases:\n  glm:\n    model: "z-ai/glm-5.3[1m]"\n    provider: "ghostcli"');
+        content = content.replace('model_aliases:', 'model_aliases:\n  glm:\n    model: "z-ai/glm-5.3"\n    provider: "ghostcli"');
       }
       if (!content.includes('glm-flash:')) {
-        content = content.replace('model_aliases:', 'model_aliases:\n  glm-flash:\n    model: "z-ai/glm-5.3-flash[1m]"\n    provider: "ghostcli"');
+        content = content.replace('model_aliases:', 'model_aliases:\n  glm-flash:\n    model: "z-ai/glm-5.3-flash"\n    provider: "ghostcli"');
       }
     }
   } else {

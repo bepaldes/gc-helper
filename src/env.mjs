@@ -14,7 +14,7 @@ export function configureEnvironmentVariables(urls, apiKey, dryRun = false) {
     OPENAI_API_KEY: apiKey,
     GHOSTCLI_API_KEY: apiKey,
     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
-    CLAUDE_CODE_DISABLE_1M_CONTEXT: '0'
+    CLAUDE_CODE_DISABLE_1M_CONTEXT: '1'
   };
 
   const results = {
@@ -44,35 +44,40 @@ export function configureEnvironmentVariables(urls, apiKey, dryRun = false) {
     }
     results.persistedTo.push('Windows User Environment Variables (Registry: HKCU\\Environment)');
   } else {
-    // macOS / Linux: Update ~/.zshrc and ~/.bashrc
-    const rcFiles = [
-      path.join(userHome, '.zshrc'),
-      path.join(userHome, '.bashrc')
+    // macOS / Linux: Update existing ~/.bashrc and ~/.zshrc (only create default shell RC if none exist)
+    const rcCandidates = [
+      path.join(userHome, '.bashrc'),
+      path.join(userHome, '.zshrc')
     ];
+    let rcFiles = rcCandidates.filter(rc => fs.existsSync(rc));
+    if (rcFiles.length === 0) {
+      const defaultRc = (process.platform === 'darwin' || (process.env.SHELL || '').endsWith('zsh'))
+        ? path.join(userHome, '.zshrc')
+        : path.join(userHome, '.bashrc');
+      rcFiles = [defaultRc];
+    }
 
     for (const rc of rcFiles) {
-      if (fs.existsSync(rc) || rc.endsWith('.zshrc')) {
-        try {
-          let content = fs.existsSync(rc) ? fs.readFileSync(rc, 'utf8') : '';
-          let modified = false;
+      try {
+        let content = fs.existsSync(rc) ? fs.readFileSync(rc, 'utf8') : '';
+        let modified = false;
 
-          for (const [k, v] of Object.entries(vars)) {
-            const regex = new RegExp(`^export\\s+${k}=.*$`, 'm');
-            if (regex.test(content)) {
-              content = content.replace(regex, `export ${k}="${v}"`);
-              modified = true;
-            } else {
-              content += `\nexport ${k}="${v}"`;
-              modified = true;
-            }
+        for (const [k, v] of Object.entries(vars)) {
+          const regex = new RegExp(`^export\\s+${k}=.*$`, 'm');
+          if (regex.test(content)) {
+            content = content.replace(regex, `export ${k}="${v}"`);
+            modified = true;
+          } else {
+            content += `\nexport ${k}="${v}"`;
+            modified = true;
           }
+        }
 
-          if (modified) {
-            fs.writeFileSync(rc, content.trim() + '\n');
-            results.persistedTo.push(rc);
-          }
-        } catch {}
-      }
+        if (modified) {
+          fs.writeFileSync(rc, content.trim() + '\n');
+          results.persistedTo.push(rc);
+        }
+      } catch {}
     }
   }
 

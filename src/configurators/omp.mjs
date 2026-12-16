@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { MAX_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS, clampContextWindow } from '../audit.mjs';
 
 export function configureOmp(configPath, urls, apiKey, dryRun = false) {
   const dir = path.dirname(configPath);
@@ -23,8 +24,8 @@ export function configureOmp(configPath, urls, apiKey, dryRun = false) {
   config.models.provider = 'openai-compatible';
   config.models.base_url = urls.openaiUrl;
   config.models.api_key = apiKey;
-  config.models.context_window = Math.max(Number(config.models.context_window) || 0, 1048576);
-  config.models.max_tokens = Math.max(Number(config.models.max_tokens) || 0, 131072);
+  config.models.context_window = clampContextWindow(config.models.context_window, MAX_CONTEXT_WINDOW);
+  config.models.max_tokens = Math.min(Number(config.models.max_tokens) || DEFAULT_MAX_OUTPUT_TOKENS, config.models.context_window);
 
   if (!dryRun) {
     fs.writeFileSync(configPath, JSON.stringify(config, null, 2));

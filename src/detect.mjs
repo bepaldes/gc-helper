@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execSync } from 'node:child_process';
+import { CLAUDE_MAX_CONTEXT_WINDOW, isClaudeModel } from './audit.mjs';
 
 const userHome = os.homedir();
 const isWin = process.platform === 'win32';
@@ -191,17 +192,23 @@ export function inspectHarnessContext(id, configPath) {
     if (id === 'claude') {
       const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       const flag = cfg.env?.CLAUDE_CODE_DISABLE_1M_CONTEXT;
-      if (flag === '0' || flag === 0 || flag === false) {
-        return { ok: true, detail: '1M extended context enabled (CLAUDE_CODE_DISABLE_1M_CONTEXT=0)' };
-      }
       if (flag === '1' || flag === 1 || flag === true) {
-        return { ok: false, detail: '1M context disabled (CLAUDE_CODE_DISABLE_1M_CONTEXT=1)' };
+        return { ok: true, detail: '256K context cap active (CLAUDE_CODE_DISABLE_1M_CONTEXT=1)' };
       }
-      return { ok: false, detail: 'CLAUDE_CODE_DISABLE_1M_CONTEXT not explicitly set to 0' };
+      if (flag === '0' || flag === 0 || flag === false) {
+        return { ok: false, detail: '1M context still enabled (CLAUDE_CODE_DISABLE_1M_CONTEXT=0; expected 1)' };
+      }
+      return { ok: false, detail: 'CLAUDE_CODE_DISABLE_1M_CONTEXT not explicitly set to 1' };
     }
 
     if (id === 'codex') {
       const content = fs.readFileSync(configPath, 'utf8');
+      const hasRedirectHeader = /env_http_headers\s*=\s*\{[^}]*["']x-api-key["']\s*=\s*["']GHOSTCLI_API_KEY["'][^}]*\}/i.test(content);
+      const tomlCtxMatch = content.match(/^\s*model_context_window\s*=\s*(\d+)/m);
+      const tomlCtx = tomlCtxMatch ? Number(tomlCtxMatch[1]) : 0;
+      if (tomlCtx > 0) {
+        return { ok: false, detail: `Global model_context_window=${tomlCtx} overrides per-model catalog limits` };
+      }
       const catMatch = content.match(/model_catalog_json\s*=\s*["']([^"']+)["']/);
       const catalogPath = catMatch ? catMatch[1] : path.join(path.dirname(configPath), 'ghostcli-models.json');
       if (!fs.existsSync(catalogPath)) {
@@ -212,19 +219,34 @@ export function inspectHarnessContext(id, configPath) {
       if (models.length === 0) {
         return { ok: false, detail: 'No models in catalog' };
       }
-      const capped = models.filter(m => {
+      const invalid = models.filter(m => {
         const topCtx = Number(m.context_window) || 0;
         const maxCtx = Number(m.max_context_window) || topCtx;
         const msgCtx = m.model_messages ? (Number(m.model_messages.context_window) || 0) : topCtx;
-        return topCtx < 1000000 || maxCtx < 1000000 || msgCtx < 1000000;
+        if (topCtx <= 0 || /\[1m\]$/i.test(m.slug || '')) return true;
+        if (isClaudeModel(m.slug)) {
+          return topCtx > CLAUDE_MAX_CONTEXT_WINDOW || maxCtx > CLAUDE_MAX_CONTEXT_WINDOW || msgCtx > CLAUDE_MAX_CONTEXT_WINDOW;
+        }
+        return false;
       });
-      if (capped.length > 0) {
+      if (invalid.length > 0) {
         return {
           ok: false,
-          detail: `${capped.length}/${models.length} model(s) capped below 1M (${capped.map(m => `${m.slug}:${m.context_window}`).join(', ')})`
+          detail: `${invalid.length}/${models.length} model(s) have invalid/over-cap context (${invalid.map(m => `${m.slug}:${m.context_window}`).join(', ')})`
         };
       }
-      return { ok: true, detail: `All ${models.length} catalog models configured at 1M context` };
+      if (!hasRedirectHeader) {
+        return {
+          ok: false,
+          detail: 'Missing env_http_headers = { "x-api-key" = "GHOSTCLI_API_KEY" } (required for GhostCLI 307 redirects)'
+        };
+      }
+      const claudeCount = models.filter(m => isClaudeModel(m.slug)).length;
+      const otherCount = models.length - claudeCount;
+      return {
+        ok: true,
+        detail: `Per-model context active (${claudeCount} Claude @ 256K, ${otherCount} other @ API limit) + x-api-key redirect auth`
+      };
     }
 
     if (id === 'hermes') {
@@ -233,11 +255,15 @@ export function inspectHarnessContext(id, configPath) {
       if (matches.length === 0) {
         return { ok: false, detail: 'No explicit context_length found in config.yaml' };
       }
-      const capped = matches.filter(m => Number(m[1]) < 1000000);
-      if (capped.length > 0) {
-        return { ok: false, detail: `Found context_length below 1M (${capped.map(m => m[1]).join(', ')})` };
+      if (/\[1m\]/i.test(content)) {
+        return { ok: false, detail: 'Found deprecated [1m] model entries in config.yaml' };
       }
-      return { ok: true, detail: `All ${matches.length} model entries configured at 1M context_length` };
+      const claudeOverCap = [...content.matchAll(/^[ \t]+(claude-[^\s:]+):\s*\r?\n[ \t]*context_length:\s*(\d+)/gim)]
+        .filter(m => Number(m[2]) > CLAUDE_MAX_CONTEXT_WINDOW || Number(m[2]) <= 0);
+      if (claudeOverCap.length > 0) {
+        return { ok: false, detail: `Claude context_length exceeds 256K (${claudeOverCap.map(m => `${m[1]}:${m[2]}`).join(', ')})` };
+      }
+      return { ok: true, detail: `Per-model context_length active across ${matches.length} entries (Claude capped at 256K)` };
     }
 
     if (id === 'vscode') {
@@ -246,34 +272,46 @@ export function inspectHarnessContext(id, configPath) {
         ? 'terminal.integrated.env.windows'
         : (process.platform === 'darwin' ? 'terminal.integrated.env.osx' : 'terminal.integrated.env.linux');
       const flag = cfg[envKey]?.CLAUDE_CODE_DISABLE_1M_CONTEXT;
-      if (flag === '0') {
-        return { ok: true, detail: '1M context enabled in integrated terminal' };
+      if (flag === '1') {
+        return { ok: true, detail: '256K context cap active in integrated terminal (1M disabled)' };
       }
-      return { ok: false, detail: 'CLAUDE_CODE_DISABLE_1M_CONTEXT=0 not set in terminal env' };
+      return { ok: false, detail: 'CLAUDE_CODE_DISABLE_1M_CONTEXT=1 not set in terminal env' };
     }
 
     if (id === 'openclaw') {
       const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       const ctx = Number(cfg.context_window) || 0;
-      return ctx >= 1000000
-        ? { ok: true, detail: `1M context_window (${ctx})` }
-        : { ok: false, detail: `context_window is ${ctx || 'unset'}` };
+      const limitOk = isClaudeModel(cfg.model || 'claude-sonnet-5')
+        ? (ctx > 0 && ctx <= CLAUDE_MAX_CONTEXT_WINDOW)
+        : ctx > 0;
+      return limitOk
+        ? { ok: true, detail: `Per-model context_window (${ctx})` }
+        : { ok: false, detail: `context_window is ${ctx || 'unset'} for ${cfg.model || 'default'}` };
     }
 
     if (id === 'opencode') {
       const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      const modelsObj = cfg.providers?.ghostcli?.models || {};
+      const entries = Object.entries(modelsObj);
+      if (entries.length > 0) {
+        const badClaude = entries.filter(([mId, spec]) => isClaudeModel(mId) && (Number(spec?.context_window) || 0) > CLAUDE_MAX_CONTEXT_WINDOW);
+        if (badClaude.length > 0) {
+          return { ok: false, detail: `Claude model(s) exceed 256K in OpenCode (${badClaude.map(([mId]) => mId).join(', ')})` };
+        }
+        return { ok: true, detail: `Per-model context_window active (${entries.length} models)` };
+      }
       const ctx = Number(cfg.providers?.ghostcli?.context_window) || 0;
-      return ctx >= 1000000
-        ? { ok: true, detail: `1M context_window (${ctx})` }
-        : { ok: false, detail: `context_window is ${ctx || 'unset'}` };
+      return ctx > 0
+        ? { ok: true, detail: `context_window (${ctx})` }
+        : { ok: false, detail: 'context_window is unset' };
     }
 
     if (id === 'omp') {
       const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       const ctx = Number(cfg.models?.context_window) || 0;
-      return ctx >= 1000000
-        ? { ok: true, detail: `1M context_window (${ctx})` }
-        : { ok: false, detail: `context_window is ${ctx || 'unset'}` };
+      return ctx > 0 && ctx <= CLAUDE_MAX_CONTEXT_WINDOW
+        ? { ok: true, detail: `256K context_window (${ctx})` }
+        : { ok: false, detail: `context_window is ${ctx || 'unset'} (expected <= ${CLAUDE_MAX_CONTEXT_WINDOW})` };
     }
 
     if (id === 'desktop') {
@@ -284,13 +322,19 @@ export function inspectHarnessContext(id, configPath) {
         const profPath = path.join(toolPaths.desktop.dir3p, 'configLibrary', `${meta.appliedId}.json`);
         if (fs.existsSync(profPath)) {
           const prof = JSON.parse(fs.readFileSync(profPath, 'utf8'));
+          if (prof.modelPrefer1mContext === true) {
+            return { ok: false, detail: '1M context preference enabled in 3P profile (modelPrefer1mContext=true)' };
+          }
           const ctx = Number(prof.maxContextWindow || prof.contextWindow) || 0;
-          if (ctx >= 1000000) {
-            return { ok: true, detail: `1M maxContextWindow (${ctx})` };
+          if (ctx > 0 && ctx <= CLAUDE_MAX_CONTEXT_WINDOW) {
+            return { ok: true, detail: `256K maxContextWindow (${ctx}, 1M disabled)` };
+          }
+          if (ctx > CLAUDE_MAX_CONTEXT_WINDOW) {
+            return { ok: false, detail: `3P profile maxContextWindow is ${ctx} (exceeds 256K cap)` };
           }
         }
       }
-      return { ok: false, detail: '1M maxContextWindow not set in 3P profile' };
+      return { ok: false, detail: '256K maxContextWindow not set in 3P profile' };
     }
 
     if (id === 'opendesign') {
@@ -313,7 +357,7 @@ export function inspectHarnessContext(id, configPath) {
       }
       return {
         ok: true,
-        detail: '1M context via Claude Code & Codex CLI (Claude + Astra simultaneous routes active)'
+        detail: '256K context via Claude Code & Codex CLI (Claude + Astra simultaneous routes active)'
       };
     }
   } catch (err) {
@@ -377,7 +421,8 @@ export function detectHarnesses() {
   results.codex = {
     id: 'codex',
     name: 'OpenAI Codex CLI',
-    installed: Boolean(codexBin || codexConfigExists),
+    // Require an actual codex binary; a leftover or externally created ~/.codex/config.toml does not mean Codex is installed.
+    installed: Boolean(codexBin),
     bin: codexBin,
     configPath: toolPaths.codex.config,
     configExists: codexConfigExists,

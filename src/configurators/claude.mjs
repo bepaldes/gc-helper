@@ -23,23 +23,15 @@ export function configureClaude(configPath, urls, apiKey, dryRun = false, models
   settings.env.ANTHROPIC_BASE_URL = urls.claudeUrl;
   settings.env.ANTHROPIC_API_KEY = apiKey;
   settings.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = '1';
-  settings.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '0';
+  settings.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '1';
 
   if (!settings.modelSettings || typeof settings.modelSettings !== 'object') {
     settings.modelSettings = {};
   }
 
-  if (settings.modelSettings['claude-sonnet-5-5']) {
-    settings.modelSettings['claude-sonnet-5'] = {
-      ...settings.modelSettings['claude-sonnet-5'],
-      ...settings.modelSettings['claude-sonnet-5-5']
-    };
-    delete settings.modelSettings['claude-sonnet-5-5'];
-  }
-
   if (settings.modelSettings['claude-fable-5-1']) {
-    settings.modelSettings['claude-fable-5.1'] = {
-      ...settings.modelSettings['claude-fable-5.1'],
+    settings.modelSettings['claude-fable-5.2'] = {
+      ...settings.modelSettings['claude-fable-5.2'],
       ...settings.modelSettings['claude-fable-5-1']
     };
     delete settings.modelSettings['claude-fable-5-1'];
@@ -47,29 +39,22 @@ export function configureClaude(configPath, urls, apiKey, dryRun = false, models
 
   if (Array.isArray(models) && models.length > 0) {
     for (const m of models) {
-      const id = m.id || m.slug || m;
+      const id = String(m.id || m.slug || m).replace(/\[1m\]$/i, '');
       if (!settings.modelSettings[id]) {
         settings.modelSettings[id] = { effortLevel: 'medium' };
       }
     }
-  } else {
-    delete settings.modelSettings['z-ai/glm-5.3'];
-    delete settings.modelSettings['glm-5.3'];
   }
 
-  if (!settings.modelSettings['claude-sonnet-5']) {
-    settings.modelSettings['claude-sonnet-5'] = { effortLevel: 'medium' };
-  } else if (!settings.modelSettings['claude-sonnet-5'].effortLevel) {
-    settings.modelSettings['claude-sonnet-5'].effortLevel = 'medium';
+  for (const defaultId of ['claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5.2']) {
+    if (!settings.modelSettings[defaultId]) {
+      settings.modelSettings[defaultId] = { effortLevel: 'medium' };
+    } else if (!settings.modelSettings[defaultId].effortLevel) {
+      settings.modelSettings[defaultId].effortLevel = 'medium';
+    }
   }
 
-  if (!settings.modelSettings['claude-opus-5-5']) {
-    settings.modelSettings['claude-opus-5-5'] = { effortLevel: 'medium' };
-  } else if (!settings.modelSettings['claude-opus-5-5'].effortLevel) {
-    settings.modelSettings['claude-opus-5-5'].effortLevel = 'medium';
-  }
-
-  if (!settings.model || settings.model === 'claude-sonnet-5-5' || settings.model === 'sonnet') {
+  if (!settings.model || settings.model === 'sonnet') {
     settings.model = 'opus';
   }
 

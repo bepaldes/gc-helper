@@ -35,7 +35,7 @@ export function configureVsCode(configPath, urls, apiKey, dryRun = false) {
   settings[envKey].GHOSTCLI_API_KEY = apiKey;
   settings[envKey].ANTHROPIC_API_KEY = apiKey;
   settings[envKey].CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = '1';
-  settings[envKey].CLAUDE_CODE_DISABLE_1M_CONTEXT = '0';
+  settings[envKey].CLAUDE_CODE_DISABLE_1M_CONTEXT = '1';
 
   if (!dryRun) {
     fs.writeFileSync(configPath, JSON.stringify(settings, null, 2));
@@ -44,6 +44,6 @@ export function configureVsCode(configPath, urls, apiKey, dryRun = false) {
   return {
     tool: 'Visual Studio Code',
     path: configPath,
-    backup: backupCreated || `${configPath}.bak`
+    backup: (!dryRun && backupCreated && fs.existsSync(backupCreated)) ? backupCreated : null
   };
 }

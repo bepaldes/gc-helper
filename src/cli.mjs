@@ -2,7 +2,7 @@
  * GC-Helper — Main Interactive CLI Wizard & Command Router
  */
 
-import { normalizeUrls, probeEndpoint } from './audit.mjs';
+import { normalizeUrls, probeEndpoint, formatContextLabel } from './audit.mjs';
 import { formatIpLabel, normalizeIpMode, resolveIpTargets } from './net.mjs';
 import { detectHarnesses, detectExistingKey, isConfigured, detectConfiguredEndpoint } from './detect.mjs';
 import { configureClaude } from './configurators/claude.mjs';
@@ -52,6 +52,7 @@ export function parseArgs(args) {
   const options = {
     command: 'setup',
     url: 'https://ghostcli.cloud',
+    urlExplicit: false,
     key: null,
     mode: 'both', // 'both', 'config', 'env'
     tools: null,  // array of tool ids or 'all'
@@ -91,6 +92,7 @@ export function parseArgs(args) {
       options.version = true;
     } else if (arg === '--url' && args[i + 1]) {
       options.url = args[++i];
+      options.urlExplicit = true;
     } else if (arg === '--key' && args[i + 1]) {
       options.key = args[++i];
     } else if (arg === '--mode' && args[i + 1]) {
@@ -160,7 +162,11 @@ export async function runAudit(options = {}) {
 
   const detectedKey = options.key || detectExistingKey();
   const harnesses = detectHarnesses();
-  const detectedUrl = options.url || detectConfiguredEndpoint(harnesses, 'https://ghostcli.cloud');
+  const detectedUrl = options.urlExplicit
+    ? options.url
+    : (options.url && options.url !== 'https://ghostcli.cloud'
+        ? options.url
+        : detectConfiguredEndpoint(harnesses, 'https://ghostcli.cloud'));
   const urls = normalizeUrls(detectedUrl);
 
   const ipMode = normalizeIpMode(options.ipMode);
@@ -193,7 +199,8 @@ export async function runAudit(options = {}) {
       console.log(`${colors.green}✔ Discovered ${firstSuccessProbe.totalModels} models:${colors.reset}`);
       if (Array.isArray(firstSuccessProbe.modelSpecs) && firstSuccessProbe.modelSpecs.length > 0) {
         firstSuccessProbe.modelSpecs.forEach(s => {
-          const ctxLabel = s.contextWindow >= 1000000 ? `${s.contextWindow.toLocaleString()} tokens (1M Max)` : `${s.contextWindow.toLocaleString()} tokens`;
+          const ctxTag = formatContextLabel(s.contextWindow);
+          const ctxLabel = `${s.contextWindow.toLocaleString()} tokens (${ctxTag})`;
           const outLabel = `${s.maxOutputTokens.toLocaleString()} max output`;
           console.log(`   • ${colors.bold}${s.id.padEnd(20)}${colors.reset} ${colors.dim}[Context: ${colors.green}${ctxLabel}${colors.dim} | ${outLabel}]${colors.reset}`);
         });
@@ -277,7 +284,11 @@ export async function runSync(options = {}) {
   }
 
   const harnesses = detectHarnesses();
-  const detectedUrl = options.url || detectConfiguredEndpoint(harnesses, 'https://ghostcli.cloud');
+  const detectedUrl = options.urlExplicit
+    ? options.url
+    : (options.url && options.url !== 'https://ghostcli.cloud'
+        ? options.url
+        : detectConfiguredEndpoint(harnesses, 'https://ghostcli.cloud'));
   const urls = normalizeUrls(detectedUrl);
 
   const detectedTools = Object.keys(harnesses).filter(id => harnesses[id].installed);
@@ -420,6 +431,7 @@ export async function runSetup(options = {}) {
   // Step 3: Interactive Validation / Audit Loop
   let urls = normalizeUrls(baseUrl);
   let validated = false;
+  let probedModels = null;
 
   console.log(`\n${colors.bold}${colors.cyan}Step 3: Pre-Flight Connection Validation${colors.reset}`);
   while (!validated) {
@@ -428,6 +440,9 @@ export async function runSetup(options = {}) {
 
     if (probe.ok) {
       console.log(`${colors.green}✔ Connection verified!${colors.reset} HTTP 200 OK (${probe.latencyMs}ms) — ${probe.totalModels} models available.`);
+      if (Array.isArray(probe.modelSpecs) && probe.modelSpecs.length > 0) {
+        probedModels = probe.modelSpecs;
+      }
       validated = true;
     } else {
       console.log(`${colors.red}✖ Validation Failed:${colors.reset} ${probe.error}`);
@@ -525,5 +540,7 @@ export async function runSetup(options = {}) {
   }
 
   // Step 6: Execute Configuration
-  applyDeployment(selectedTools, latestHarnesses, urls, apiKey, mode, options.dryRun);
+  const cached = readModelsCache();
+  const models = probedModels || ((cached && Array.isArray(cached.models)) ? cached.models : null);
+  applyDeployment(selectedTools, latestHarnesses, urls, apiKey, mode, options.dryRun, models);
 }

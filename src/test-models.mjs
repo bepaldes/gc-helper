@@ -227,46 +227,25 @@ export async function testSingleModel(endpoint, apiKey, modelId, options = {}) {
 
 /**
  * Deduplicates model catalog entries that share a base ID (e.g. `model` and `model[1m]`),
- * keeping only the entry with the highest context window (preferring `[1m]` on ties).
+ * stripping `[1m]` suffixes so all probes target standard 256K base models.
  */
 export function deduplicateModelsByHighestContext(list = []) {
   if (!Array.isArray(list)) return [];
-  const byBase = new Map();
+  const seen = new Set();
+  const result = [];
 
   for (const m of list) {
     const rawId = typeof m === 'string' ? m : (m?.id || m?.slug || m?.model || m?.name);
     if (!rawId || typeof rawId !== 'string') continue;
 
     const baseId = rawId.replace(/\[1m\]$/i, '');
-    const is1m = /\[1m\]$/i.test(rawId);
-    let contextScore = 0;
-
-    if (m && typeof m === 'object') {
-      contextScore = Math.max(
-        Number(m.context_window) || 0,
-        Number(m.max_context_window) || 0,
-        Number(m.max_input_tokens) || 0,
-        Number(m.context_window_tokens) || 0,
-        Number(m.model_messages?.context_window) || 0,
-        Number(m.model_messages?.max_context_window) || 0
-      );
-    }
-    if (is1m && contextScore < 1000000) {
-      contextScore = 1000000;
-    }
-
-    const existing = byBase.get(baseId);
-    if (!existing) {
-      byBase.set(baseId, { rawId, contextScore, is1m });
-    } else if (
-      contextScore > existing.contextScore ||
-      (contextScore === existing.contextScore && is1m && !existing.is1m)
-    ) {
-      byBase.set(baseId, { rawId, contextScore, is1m });
+    if (!seen.has(baseId)) {
+      seen.add(baseId);
+      result.push(baseId);
     }
   }
 
-  return Array.from(byBase.values()).map(entry => entry.rawId);
+  return result;
 }
 
 async function runTestModelsPass(urls, apiKey, options, targetIpMode) {

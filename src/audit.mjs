@@ -6,6 +6,36 @@
 
 import { ipFetch, ipFamilyFromMode, normalizeIpMode } from './net.mjs';
 
+export const MAX_CONTEXT_WINDOW = 256000;
+export const CLAUDE_MAX_CONTEXT_WINDOW = 256000;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 128000;
+
+export function isClaudeModel(modelId = '') {
+  return /^claude-/i.test(String(modelId || '').trim());
+}
+
+export function clampContextWindow(value, fallback = MAX_CONTEXT_WINDOW) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.min(num, MAX_CONTEXT_WINDOW);
+}
+
+export function resolveModelContextWindow(modelId, value, fallback = null) {
+  const defaultFallback = fallback ?? (isClaudeModel(modelId) ? CLAUDE_MAX_CONTEXT_WINDOW : 1000000);
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) {
+    return isClaudeModel(modelId) ? Math.min(defaultFallback, CLAUDE_MAX_CONTEXT_WINDOW) : defaultFallback;
+  }
+  return isClaudeModel(modelId) ? Math.min(num, CLAUDE_MAX_CONTEXT_WINDOW) : num;
+}
+
+export function formatContextLabel(tokens) {
+  const num = Number(tokens) || MAX_CONTEXT_WINDOW;
+  if (num >= 1000000) return `${Math.round(num / 1000000)}M`;
+  if (num === 262144) return '256K';
+  return `${Math.round(num / 1000)}K`;
+}
+
 export function normalizeUrls(rawUrl = 'https://ghostcli.cloud') {
   let trimmed = (rawUrl || 'https://ghostcli.cloud').trim().replace(/\/+$/, '');
   if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
@@ -50,38 +80,57 @@ export function extractModelSpecs(data = {}, offlineFilter = null) {
     if (!m || typeof m !== 'object') continue;
     const rawId = m.id || m.slug || m.model || m.name;
     if (!rawId || typeof rawId !== 'string') continue;
+    const is1mVariant = /\[1m\]$/i.test(rawId);
     const id = rawId.replace(/\[1m\]$/i, '');
     if (isOfflineModel(id, offlineFilter)) continue;
 
-    const candidateContext = Math.max(
+    const rawContext = Math.max(
       Number(m.context_window) || 0,
       Number(m.max_context_window) || 0,
       Number(m.max_input_tokens) || 0,
+      Number(m.context_window_tokens) || 0,
       Number(m.model_messages?.context_window) || 0,
-      Number(m.model_messages?.max_context_window) || 0,
-      1000000
+      Number(m.model_messages?.max_context_window) || 0
     );
-    const candidateOutput = Math.max(
+    const isEnterprise1m = is1mVariant && /enterprise/i.test(m.description || '');
+    const candidateContext = resolveModelContextWindow(id, isEnterprise1m ? 0 : rawContext);
+    const explicitOutput = Math.max(
       Number(m.max_output_tokens) || 0,
-      Number(m.max_tokens) || 0,
-      128000
+      Number(m.max_tokens) || 0
     );
+    const displayName = (m.display_name || m.displayName || id).replace(/\s*\(1M\)$/i, '');
 
     const existing = byId.get(id);
     if (!existing) {
       byId.set(id, {
         id,
-        displayName: (m.display_name || id).replace(/\s*\(1M\)$/i, ''),
+        displayName,
         contextWindow: candidateContext,
-        maxOutputTokens: candidateOutput
+        maxOutputTokens: explicitOutput > 0 ? Math.min(explicitOutput, candidateContext) : DEFAULT_MAX_OUTPUT_TOKENS,
+        _hasExplicitOutput: explicitOutput > 0,
+        _fromBase: !is1mVariant
       });
     } else {
-      existing.contextWindow = Math.max(existing.contextWindow, candidateContext);
-      existing.maxOutputTokens = Math.max(existing.maxOutputTokens, candidateOutput);
+      if (!is1mVariant && existing._fromBase === false) {
+        existing.contextWindow = candidateContext;
+        existing.displayName = displayName;
+        existing._fromBase = true;
+      } else if (!isEnterprise1m) {
+        existing.contextWindow = isClaudeModel(id)
+          ? Math.min(existing.contextWindow, candidateContext)
+          : Math.max(existing.contextWindow, candidateContext);
+      }
+      if (explicitOutput > 0) {
+        const clampedOut = Math.min(explicitOutput, existing.contextWindow);
+        existing.maxOutputTokens = existing._hasExplicitOutput
+          ? Math.max(existing.maxOutputTokens, clampedOut)
+          : clampedOut;
+        existing._hasExplicitOutput = true;
+      }
     }
   }
 
-  return Array.from(byId.values());
+  return Array.from(byId.values()).map(({ _hasExplicitOutput, _fromBase, ...spec }) => spec);
 }
 
 export async function probeEndpoint(rawUrl, apiKey, timeoutMs = 10000, options = {}) {

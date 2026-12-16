@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { MAX_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from '../audit.mjs';
 
 const colors = {
   reset: '\x1b[0m',
@@ -97,32 +98,70 @@ export function configureClaudeDesktop(configPath, urls, apiKey, dryRun = false,
     fs.writeFileSync(config3pFile, JSON.stringify(updated3p, null, 2));
   }
 
-  // Config library profile
-  const profileId = '00000000-0000-4000-8000-000000000001';
+  // Config library profile (preserve existing appliedId & entries if present)
+  const defaultProfileId = '00000000-0000-4000-8000-000000000001';
   const metaFile = path.join(configLibDir, '_meta.json');
+  let existingMeta = {};
+  if (fs.existsSync(metaFile)) {
+    try {
+      existingMeta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+      if (!dryRun) {
+        fs.writeFileSync(`${metaFile}.bak`, JSON.stringify(existingMeta, null, 2));
+      }
+    } catch {
+      existingMeta = {};
+    }
+  }
+
+  const profileId = (typeof existingMeta.appliedId === 'string' && existingMeta.appliedId.trim() !== '')
+    ? existingMeta.appliedId.trim()
+    : defaultProfileId;
+
+  const existingEntries = Array.isArray(existingMeta.entries) ? existingMeta.entries : [];
+  const hasEntry = existingEntries.some(e => e && e.id === profileId);
   const metaContent = {
-    appliedId: profileId
+    ...existingMeta,
+    appliedId: profileId,
+    entries: hasEntry
+      ? existingEntries
+      : [...existingEntries, { id: profileId, name: 'GhostCLI' }]
   };
 
   const profileFile = path.join(configLibDir, `${profileId}.json`);
+  let existingProfile = {};
+  if (fs.existsSync(profileFile)) {
+    try {
+      existingProfile = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
+      if (!dryRun) {
+        fs.writeFileSync(`${profileFile}.bak`, JSON.stringify(existingProfile, null, 2));
+      }
+    } catch {
+      existingProfile = {};
+    }
+  }
+
   const profileContent = {
-    id: profileId,
-    name: 'GhostCLI',
+    ...existingProfile,
+    id: existingProfile.id || profileId,
+    name: existingProfile.name || 'GhostCLI',
     inferenceProvider: 'gateway',
     inferenceGatewayBaseUrl: urls.baseUrl,
     inferenceGatewayApiKey: apiKey,
     inferenceGatewayAuthScheme: 'bearer',
     modelDiscoveryEnabled: true,
-    contextWindow: 1000000,
-    maxContextWindow: 1000000,
-    maxOutputTokens: 128000,
+    modelPrefer1mContext: false,
+    contextWindow: MAX_CONTEXT_WINDOW,
+    maxContextWindow: MAX_CONTEXT_WINDOW,
+    maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
     inferenceModels: (Array.isArray(models) && models.length > 0)
-      ? models.map(m => m.id || m.slug || m)
+      ? models.map(m => String(m.id || m.slug || m).replace(/\[1m\]$/i, ''))
       : [
           'claude-opus-5-5',
           'claude-sonnet-5',
-          'claude-fable-5.1',
-          'gpt-6-astra'
+          'claude-sonnet-5-5',
+          'claude-fable-5.2',
+          'gpt-6-astra',
+          'z-ai/glm-5.3'
         ]
   };
 
@@ -137,6 +176,6 @@ export function configureClaudeDesktop(configPath, urls, apiKey, dryRun = false,
     tool: 'Claude Desktop (3P Inference Mode)',
     path: configPath,
     dir3p: dir3p,
-    backup: backupPath
+    backup: (!dryRun && fs.existsSync(backupPath)) ? backupPath : null
   };
 }

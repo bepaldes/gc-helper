@@ -1,18 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_MAX_OUTPUT_TOKENS, resolveModelContextWindow } from '../audit.mjs';
 
 const BASE_INSTRUCTIONS = 'You are a coding assistant. Follow the client and user instructions. Inspect the relevant files, complete every requested requirement, use apply_patch for manual file changes, preserve unrelated work, and verify the result using available tools. Respect the client permissions and sandbox. Match tool and agent results by call ID. Report only actual verified outcomes. In patches, the first + or - is the diff prefix; every character after it is literal file content, including spaces.';
 
-function buildCodexModelEntry(slug, displayName, priority, contextWindow = 1048576, maxOutputTokens = 131072) {
+function buildCodexModelEntry(slug, displayName, priority, contextWindow = null, maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS) {
+  const safeCtx = resolveModelContextWindow(slug, contextWindow);
+  const safeOut = Math.min(Number(maxOutputTokens) || DEFAULT_MAX_OUTPUT_TOKENS, safeCtx);
   return {
     slug,
     model: slug,
     display_name: displayName,
     description: `${displayName} through the GhostCLI API`,
     provider: 'ghostcli',
-    context_window: contextWindow,
-    max_context_window: contextWindow,
-    max_output_tokens: maxOutputTokens,
+    context_window: safeCtx,
+    max_context_window: safeCtx,
+    max_output_tokens: safeOut,
     default_reasoning_level: 'high',
     supported_reasoning_levels: [
       { effort: 'low', description: 'Fast tool execution' },
@@ -45,8 +48,8 @@ function buildCodexModelEntry(slug, displayName, priority, contextWindow = 10485
       truncation_policy: { mode: 'tokens', limit: 16000 },
       supports_parallel_tool_calls: true,
       supports_image_detail_original: false,
-      context_window: contextWindow,
-      max_context_window: contextWindow,
+      context_window: safeCtx,
+      max_context_window: safeCtx,
       experimental_supported_tools: [],
       input_modalities: ['text', 'image'],
       supports_search_tool: true,
@@ -70,10 +73,12 @@ function buildCodexModelEntry(slug, displayName, priority, contextWindow = 10485
 
 export const DEFAULT_GHOSTCLI_MODELS = {
   models: [
-    buildCodexModelEntry('gpt-6-astra', 'GPT-6 Astra', 1),
-    buildCodexModelEntry('claude-sonnet-5', 'Claude Sonnet 5', 2),
-    buildCodexModelEntry('claude-opus-5-5', 'Claude Opus 5.5', 3),
-    buildCodexModelEntry('claude-fable-5.1', 'Claude Fable 5.1', 4)
+    buildCodexModelEntry('gpt-6-astra', 'GPT-6 Astra', 1, 1000000),
+    buildCodexModelEntry('claude-sonnet-5', 'Claude Sonnet 5', 2, 256000),
+    buildCodexModelEntry('claude-sonnet-5-5', 'Claude Sonnet 5.5', 3, 256000),
+    buildCodexModelEntry('claude-opus-5-5', 'Claude Opus 5.5', 4, 256000),
+    buildCodexModelEntry('claude-fable-5.2', 'Claude Fable 5.2', 5, 256000),
+    buildCodexModelEntry('z-ai/glm-5.3', 'GLM 5.3', 6, 1000000)
   ]
 };
 
@@ -82,54 +87,56 @@ export function buildCatalogFromModelSpecs(modelSpecs = []) {
     return DEFAULT_GHOSTCLI_MODELS;
   }
   const models = modelSpecs.map((spec, idx) => {
-    const slug = spec.id || spec.slug;
-    const name = spec.displayName || spec.display_name || slug;
-    const ctx = Math.max(Number(spec.contextWindow) || Number(spec.context_window) || 0, 1048576);
-    const maxOut = Math.max(Number(spec.maxOutputTokens) || Number(spec.max_output_tokens) || 0, 131072);
+    const slug = String(spec.id || spec.slug).replace(/\[1m\]$/i, '');
+    const name = (spec.displayName || spec.display_name || slug).replace(/\s*\(1M\)$/i, '');
+    const ctx = resolveModelContextWindow(slug, spec.contextWindow || spec.context_window);
+    const maxOut = Math.min(Number(spec.maxOutputTokens) || Number(spec.max_output_tokens) || DEFAULT_MAX_OUTPUT_TOKENS, ctx);
     return buildCodexModelEntry(slug, name, idx + 1, ctx, maxOut);
   });
   return { models };
 }
 
-export function maximizeCatalogContext(catalogData = DEFAULT_GHOSTCLI_MODELS) {
+export function maximizeCatalogContext(catalogData = DEFAULT_GHOSTCLI_MODELS, includeDefaults = true) {
   const models = Array.isArray(catalogData?.models) ? catalogData.models : DEFAULT_GHOSTCLI_MODELS.models;
-  const maximized = models
+  const normalized = models
     .filter(m => m && typeof m.slug === 'string' && !/\[1m\]$/i.test(m.slug))
     .map((m, idx) => {
-      const base = buildCodexModelEntry(m.slug, m.display_name || m.slug, m.priority ?? (idx + 1));
-      const maxCtx = Math.max(
+      const rawCtx = Math.max(
         Number(m.context_window) || 0,
         Number(m.max_context_window) || 0,
         Number(m.model_messages?.context_window) || 0,
-        Number(m.model_messages?.max_context_window) || 0,
-        1048576
+        Number(m.model_messages?.max_context_window) || 0
       );
-      const maxOut = Math.max(Number(m.max_output_tokens) || 0, 131072);
+      const safeCtx = resolveModelContextWindow(m.slug, rawCtx);
+      const safeOut = Math.min(Number(m.max_output_tokens) || DEFAULT_MAX_OUTPUT_TOKENS, safeCtx);
+      const base = buildCodexModelEntry(m.slug, m.display_name || m.slug, m.priority ?? (idx + 1), safeCtx, safeOut);
       return {
         ...base,
         ...m,
-        context_window: maxCtx,
-        max_context_window: maxCtx,
-        max_output_tokens: maxOut,
+        context_window: safeCtx,
+        max_context_window: safeCtx,
+        max_output_tokens: safeOut,
         model_messages: {
           ...base.model_messages,
           ...(m.model_messages || {}),
-          context_window: maxCtx,
-          max_context_window: maxCtx
+          context_window: safeCtx,
+          max_context_window: safeCtx
         }
       };
     });
 
-  for (const def of DEFAULT_GHOSTCLI_MODELS.models) {
-    if (!maximized.some(m => m.slug === def.slug)) {
-      maximized.push(def);
+  if (includeDefaults) {
+    for (const def of DEFAULT_GHOSTCLI_MODELS.models) {
+      if (!normalized.some(m => m.slug === def.slug)) {
+        normalized.push(def);
+      }
     }
   }
 
-  return { models: maximized };
+  return { models: normalized };
 }
 
-export function writeModelCatalog(catalogPath, catalogData = DEFAULT_GHOSTCLI_MODELS, dryRun = false) {
+export function writeModelCatalog(catalogPath, catalogData = DEFAULT_GHOSTCLI_MODELS, dryRun = false, includeDefaults = true) {
   if (dryRun) return catalogPath;
   const dir = path.dirname(catalogPath);
   if (!fs.existsSync(dir)) {
@@ -144,7 +151,7 @@ export function writeModelCatalog(catalogPath, catalogData = DEFAULT_GHOSTCLI_MO
       }
     } catch {}
   }
-  const normalized = maximizeCatalogContext(sourceData);
+  const normalized = maximizeCatalogContext(sourceData, includeDefaults);
   fs.writeFileSync(catalogPath, JSON.stringify(normalized, null, 2) + '\n');
   return catalogPath;
 }
@@ -157,8 +164,9 @@ export function configureCodex(configPath, urls, apiKey, dryRun = false, catalog
 
   const resolvedCatalogPath = catalogPath || path.join(dir, 'ghostcli-models.json');
   if (!dryRun) {
-    const catalogSource = models ? buildCatalogFromModelSpecs(models) : DEFAULT_GHOSTCLI_MODELS;
-    writeModelCatalog(resolvedCatalogPath, catalogSource, dryRun);
+    const hasExplicitModels = Array.isArray(models) && models.length > 0;
+    const catalogSource = hasExplicitModels ? buildCatalogFromModelSpecs(models) : DEFAULT_GHOSTCLI_MODELS;
+    writeModelCatalog(resolvedCatalogPath, catalogSource, dryRun, !hasExplicitModels);
   }
 
   let content = '';
@@ -201,19 +209,14 @@ export function configureCodex(configPath, urls, apiKey, dryRun = false, catalog
     }
   }
 
-  if (/^\s*model_context_window\s*=/m.test(rootPart)) {
-    rootPart = rootPart.replace(/^\s*model_context_window\s*=.*$/m, `model_context_window = 1048576`);
-  } else {
-    if (/^\s*model_catalog_json\s*=.*$/m.test(rootPart)) {
-      rootPart = rootPart.replace(/^(\s*model_catalog_json\s*=.*)$/m, `$1\nmodel_context_window = 1048576`);
-    } else {
-      rootPart = `model_context_window = 1048576\n` + rootPart;
-    }
-  }
+  // Remove global root model_context_window override so Codex honors per-model context_window from ghostcli-models.json
+  rootPart = rootPart.replace(/^\s*model_context_window\s*=.*(\r?\n)?/gm, '');
 
   tablesPart = tablesPart.replace(/^\s*\[model_providers\.ghostcli\](?:\r?\n(?!\s*\[).*)*\r?\n?/m, '').trim();
 
-  const ghostcliTable = `[model_providers.ghostcli]\nname = "GhostCLI"\nbase_url = "${urls.openaiUrl}"\nenv_key = "GHOSTCLI_API_KEY"\nwire_api = "responses"`;
+  // Include env_http_headers x-api-key because GhostCLI /v1/responses returns a cross-host 307 redirect
+  // where HTTP clients (reqwest) strip Authorization: Bearer while preserving x-api-key.
+  const ghostcliTable = `[model_providers.ghostcli]\nname = "GhostCLI"\nbase_url = "${urls.openaiUrl}"\nenv_key = "GHOSTCLI_API_KEY"\nwire_api = "responses"\nenv_http_headers = { "x-api-key" = "GHOSTCLI_API_KEY" }`;
 
   const cleanRoot = rootPart.trim();
   const cleanTables = tablesPart.trim();

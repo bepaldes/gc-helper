@@ -1,16 +1,16 @@
 /**
  * GC-Helper — Model Synchronization & Health Check Engine
  * Discovers live models from GhostCLI /v1/models, probes model health,
- * enforces 1M max context limits, and synchronizes catalogs across
- * AI coding harnesses and Heimdall.
+ * enforces per-model context windows (256K cap for Claude, API limits for other models),
+ * and synchronizes catalogs across AI coding harnesses and Heimdall.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { ipFetch, ipFamilyFromMode, normalizeIpMode, resolveIpTargets, formatIpLabel } from './net.mjs';
-import { normalizeUrls } from './audit.mjs';
-import { detectExistingKey, detectHarnesses, detectHeimdall } from './detect.mjs';
+import { normalizeUrls, DEFAULT_MAX_OUTPUT_TOKENS, isClaudeModel, resolveModelContextWindow, formatContextLabel } from './audit.mjs';
+import { detectExistingKey, detectHarnesses, detectHeimdall, detectConfiguredEndpoint } from './detect.mjs';
 import { configureCodex } from './configurators/codex.mjs';
 import { configureHermes } from './configurators/hermes.mjs';
 import { configureOpenCode } from './configurators/opencode.mjs';
@@ -75,8 +75,10 @@ async function probeModelHealth(messagesUrl, cleanKey, modelId, timeoutMs = 2000
         signal: AbortSignal.timeout(timeoutMs)
       });
       if (res.ok) return 'alive';
-      const isRetryable = res.status === 408 || res.status === 429 || res.status >= 500;
-      if (!isRetryable || attempt === 1) return 'dead';
+      const isTransient = res.status === 408 || res.status === 429 || res.status >= 500;
+      if (!isTransient) return 'dead';
+      if (attempt === 1) return 'slow';
+      await new Promise(resolve => setTimeout(resolve, 400));
     } catch {
       if (attempt === 1) return 'slow';
     }
@@ -87,8 +89,8 @@ async function probeModelHealth(messagesUrl, cleanKey, modelId, timeoutMs = 2000
 /**
  * Checks live health of discovered models by sending a minimal test probe
  * to /v1/messages with a 20s timeout and 1 retry on transient errors.
- * Definitive 4xx (except 408/429) or repeated 5xx are filtered out;
- * timed-out models are preserved as 'slow'.
+ * Definitive 4xx (except 408/429) are filtered out as 'dead';
+ * transient 5xx/429/408 and timed-out models are preserved as 'slow'.
  */
 export async function checkModelsHealth(baseUrl, apiKey, modelsList, timeoutMs = 20000, options = {}) {
   if (!Array.isArray(modelsList) || modelsList.length === 0) {
@@ -119,8 +121,8 @@ export async function checkModelsHealth(baseUrl, apiKey, modelsList, timeoutMs =
 }
 
 /**
- * Normalizes raw remote model objects into uniform model specifications
- * with guaranteed 1M context window minimums.
+ * Normalizes raw remote model objects into uniform per-model specifications
+ * (256K cap on Claude models, API-reported context limits on other models).
  */
 export function resolveModelSpecs(modelsList = []) {
   if (!Array.isArray(modelsList)) return [];
@@ -131,50 +133,72 @@ export function resolveModelSpecs(modelsList = []) {
     if (!m || typeof m !== 'object') continue;
     const rawId = m.id || m.slug || m.model || m.name;
     if (!rawId || typeof rawId !== 'string') continue;
+    const is1mVariant = /\[1m\]$/i.test(rawId);
     const id = rawId.replace(/\[1m\]$/i, '');
 
-    const candidateContext = Math.max(
+    const rawContext = Math.max(
       Number(m.context_window) || 0,
       Number(m.max_context_window) || 0,
       Number(m.max_input_tokens) || 0,
       Number(m.context_window_tokens) || 0,
       Number(m.model_messages?.context_window) || 0,
-      Number(m.model_messages?.max_context_window) || 0,
-      1000000
+      Number(m.model_messages?.max_context_window) || 0
     );
+    const rawDesc = m.description || '';
+    const isEnterprise1mDesc = /1m\s+de\s+contexto|enterprise/i.test(rawDesc);
+    const isEnterprise1m = is1mVariant && isEnterprise1mDesc;
+    const candidateContext = resolveModelContextWindow(id, isEnterprise1m ? 0 : rawContext);
 
-    const candidateOutput = Math.max(
+    const explicitOutput = Math.max(
       Number(m.max_output_tokens) || 0,
-      Number(m.max_tokens) || 0,
-      128000
+      Number(m.max_tokens) || 0
     );
 
     const rawDisplayName = m.display_name || m.displayName || id;
     const displayName = rawDisplayName.replace(/\s*\(1M\)$/i, '');
-    const description = m.description || '';
+    const description = isEnterprise1m ? '' : rawDesc;
 
     const existing = byId.get(id);
     if (!existing) {
       byId.set(id, {
         id,
         displayName,
-        context: candidateContext >= 1000000 ? '1M' : `${Math.round(candidateContext / 1024)}K`,
+        context: formatContextLabel(candidateContext),
         contextWindow: candidateContext,
         context_window_tokens: candidateContext,
-        maxOutputTokens: candidateOutput,
-        description
+        maxOutputTokens: explicitOutput > 0 ? Math.min(explicitOutput, candidateContext) : DEFAULT_MAX_OUTPUT_TOKENS,
+        description,
+        _hasExplicitOutput: explicitOutput > 0,
+        _fromBase: !is1mVariant
       });
     } else {
-      existing.contextWindow = Math.max(existing.contextWindow, candidateContext);
-      existing.context_window_tokens = existing.contextWindow;
-      existing.maxOutputTokens = Math.max(existing.maxOutputTokens, candidateOutput);
-      if (!existing.description && description) {
+      if (!is1mVariant && existing._fromBase === false) {
+        existing.contextWindow = candidateContext;
+        existing.context_window_tokens = candidateContext;
+        existing.context = formatContextLabel(candidateContext);
+        existing.displayName = displayName;
+        existing._fromBase = true;
+      } else if (!isEnterprise1m) {
+        existing.contextWindow = isClaudeModel(id)
+          ? Math.min(existing.contextWindow, candidateContext)
+          : Math.max(existing.contextWindow, candidateContext);
+        existing.context_window_tokens = existing.contextWindow;
+        existing.context = formatContextLabel(existing.contextWindow);
+      }
+      if (explicitOutput > 0) {
+        const clampedOut = Math.min(explicitOutput, existing.contextWindow);
+        existing.maxOutputTokens = existing._hasExplicitOutput
+          ? Math.max(existing.maxOutputTokens, clampedOut)
+          : clampedOut;
+        existing._hasExplicitOutput = true;
+      }
+      if (description && (!existing.description || (!is1mVariant && existing.description.includes('GhostCLI API')))) {
         existing.description = description;
       }
     }
   }
 
-  return Array.from(byId.values());
+  return Array.from(byId.values()).map(({ _hasExplicitOutput, _fromBase, ...spec }) => spec);
 }
 
 /**
@@ -195,13 +219,16 @@ export function syncModelsToHeimdall(modelSpecs, dryRun = false, customHeimdallD
       currentModels = JSON.parse(fs.readFileSync(heimdall.modelsPath, 'utf8'));
     }
 
-    const mapped = modelSpecs.map(m => ({
-      id: m.id,
-      displayName: m.displayName || m.id,
-      context: m.context || '1M',
-      context_window_tokens: m.contextWindow || 1000000,
-      description: m.description || ''
-    }));
+    const mapped = modelSpecs.map(m => {
+      const ctx = resolveModelContextWindow(m.id, m.contextWindow || m.context_window_tokens);
+      return {
+        id: m.id,
+        displayName: m.displayName || m.id,
+        context: formatContextLabel(ctx),
+        context_window_tokens: ctx,
+        description: m.description || ''
+      };
+    });
 
     currentModels.custom_proxies = mapped;
     currentModels.ghostcli = mapped;
@@ -288,7 +315,11 @@ export async function runSyncModels(options = {}) {
   }
 
   const harnesses = detectHarnesses();
-  const detectedUrl = options.url || 'https://ghostcli.cloud';
+  const detectedUrl = options.urlExplicit
+    ? options.url
+    : (options.url && options.url !== 'https://ghostcli.cloud'
+        ? options.url
+        : detectConfiguredEndpoint(harnesses, 'https://ghostcli.cloud'));
   const urls = normalizeUrls(detectedUrl);
   const ipMode = normalizeIpMode(options.ipMode);
   const ipTargets = resolveIpTargets(ipMode);
@@ -341,11 +372,46 @@ export async function runSyncModels(options = {}) {
     }
   }
 
+  // Deduplicate by base model ID before probing so we don't probe both base and [1m] variants
+  const dedupedRaw = [];
+  const seenProbeIds = new Map();
+  for (const m of rawModelsList) {
+    const rawId = typeof m === 'string' ? m : (m?.id || m?.slug || m?.model || m?.name);
+    if (!rawId || typeof rawId !== 'string') continue;
+    const baseId = rawId.replace(/\[1m\]$/i, '');
+    const is1m = /\[1m\]$/i.test(rawId);
+    const existingIdx = seenProbeIds.get(baseId);
+    if (existingIdx === undefined) {
+      seenProbeIds.set(baseId, dedupedRaw.length);
+      dedupedRaw.push({ ...((typeof m === 'object' && m) ? m : {}), id: baseId, slug: baseId, _is1m: is1m });
+    } else if (!is1m && dedupedRaw[existingIdx]._is1m) {
+      // Merge metadata preferring base entry while preserving explicit max_output_tokens / description
+      const prev = dedupedRaw[existingIdx];
+      dedupedRaw[existingIdx] = {
+        ...prev,
+        ...((typeof m === 'object' && m) ? m : {}),
+        id: baseId,
+        slug: baseId,
+        max_output_tokens: Number(m?.max_output_tokens) || Number(prev.max_output_tokens) || undefined,
+        max_tokens: Number(m?.max_tokens) || Number(prev.max_tokens) || undefined,
+        _is1m: false
+      };
+    } else if (typeof m === 'object' && m) {
+      const prev = dedupedRaw[existingIdx];
+      if (!prev.max_output_tokens && m.max_output_tokens) prev.max_output_tokens = m.max_output_tokens;
+      if (!prev.max_tokens && m.max_tokens) prev.max_tokens = m.max_tokens;
+      if ((!prev.description || prev.description.includes('GhostCLI API')) && m.description && !/enterprise/i.test(m.description)) {
+        prev.description = m.description;
+      }
+    }
+  }
+  const probeCandidates = dedupedRaw.map(({ _is1m, ...rest }) => rest);
+
   // Live health check
   let health = { liveModels: [], deadModels: [], slowModels: [], testedCount: 0 };
   if (ipTargets.length === 1) {
     console.log(`Checking live health of discovered models (${formatIpLabel(ipTargets[0])})...`);
-    health = await checkModelsHealth(urls.baseUrl, detectedKey, rawModelsList, options.timeoutMs || 20000, {
+    health = await checkModelsHealth(urls.baseUrl, detectedKey, probeCandidates, options.timeoutMs || 20000, {
       ipMode: ipTargets[0]
     });
   } else {
@@ -356,7 +422,7 @@ export async function runSyncModels(options = {}) {
 
     for (const target of ipTargets) {
       console.log(`Checking live health of discovered models (${formatIpLabel(target)})...`);
-      const targetHealth = await checkModelsHealth(urls.baseUrl, detectedKey, rawModelsList, options.timeoutMs || 20000, {
+      const targetHealth = await checkModelsHealth(urls.baseUrl, detectedKey, probeCandidates, options.timeoutMs || 20000, {
         ipMode: target
       });
       totalTested = Math.max(totalTested, targetHealth.testedCount);
@@ -380,7 +446,7 @@ export async function runSyncModels(options = {}) {
     console.log(`${colors.yellow}⚠ Filtered out ${health.deadModels.length} unresponsive model(s): ${health.deadModels.join(', ')}${colors.reset}\n`);
   }
   if (health.slowModels && health.slowModels.length > 0) {
-    console.log(`${colors.yellow}⚠ Slow / timed-out model(s) preserved: ${health.slowModels.join(', ')}${colors.reset}\n`);
+    console.log(`${colors.yellow}⚠ Slow / temporarily unstable model(s) preserved: ${health.slowModels.join(', ')}${colors.reset}\n`);
   }
   if (health.deadModels.length === 0 && (!health.slowModels || health.slowModels.length === 0) && health.testedCount > 0) {
     console.log(`${colors.green}✔ All ${health.liveModels.length} tested models are active and responsive!${colors.reset}\n`);
@@ -394,14 +460,18 @@ export async function runSyncModels(options = {}) {
   }
 
   // 1. Cache to ~/.gc-helper/models.json
-  const cacheSaved = writeModelsCache(getDefaultModelsCachePath(), {
-    updatedAt: new Date().toISOString(),
-    endpoint: urls.baseUrl,
-    total: modelSpecs.length,
-    models: modelSpecs
-  });
-  if (cacheSaved) {
-    console.log(`${colors.green}✔ Synchronized models catalog to ~/.gc-helper/models.json${colors.reset}`);
+  if (!options.dryRun) {
+    const cacheSaved = writeModelsCache(getDefaultModelsCachePath(), {
+      updatedAt: new Date().toISOString(),
+      endpoint: urls.baseUrl,
+      total: modelSpecs.length,
+      models: modelSpecs
+    });
+    if (cacheSaved) {
+      console.log(`${colors.green}✔ Synchronized models catalog to ~/.gc-helper/models.json${colors.reset}`);
+    }
+  } else {
+    console.log(`${colors.dim}(DRY RUN) Skipped writing ~/.gc-helper/models.json${colors.reset}`);
   }
 
   // 2. Sync to Heimdall if present (and not opted out)

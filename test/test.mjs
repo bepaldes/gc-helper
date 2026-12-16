@@ -107,13 +107,15 @@ try {
   assert(cData.existingProp === true, 'Claude preserves existing config properties');
   assert(cData.env.ANTHROPIC_BASE_URL === 'https://ghostcli.cloud', 'Claude ANTHROPIC_BASE_URL updated');
   assert(cData.env.ANTHROPIC_API_KEY === testKey, 'Claude ANTHROPIC_API_KEY updated');
-  assert(cData.env.CLAUDE_CODE_DISABLE_1M_CONTEXT === '0', 'Claude enables 1M context window (CLAUDE_CODE_DISABLE_1M_CONTEXT=0)');
+  assert(cData.env.CLAUDE_CODE_DISABLE_1M_CONTEXT === '1', 'Claude disables 1M context window (CLAUDE_CODE_DISABLE_1M_CONTEXT=1)');
   assert(cData.model === 'opus', 'Claude model defaults to opus');
   assert(cData.modelSettings['claude-sonnet-5']?.effortLevel === 'medium', 'Default claude-sonnet-5 configured');
+  assert(cData.modelSettings['claude-sonnet-5-5']?.effortLevel === 'medium', 'Default claude-sonnet-5-5 configured');
   assert(cData.modelSettings['claude-opus-5-5']?.effortLevel === 'medium', 'Default claude-opus-5-5 configured');
+  assert(cData.modelSettings['claude-fable-5.2']?.effortLevel === 'medium', 'Default claude-fable-5.2 configured');
   assert(fs.existsSync(`${claudeFile}.bak`), 'Claude safety backup created');
 
-  // Claude Code modelSettings sanitization
+  // Claude Code modelSettings preservation & migration
   const claudeSanitizeFile = path.join(tmpDir, 'claude-sanitize.json');
   fs.writeFileSync(claudeSanitizeFile, JSON.stringify({
     model: 'claude-sonnet-5-5',
@@ -121,18 +123,16 @@ try {
       'claude-opus-5-5': { effortLevel: 'medium' },
       'claude-sonnet-5-5': { effortLevel: 'high' },
       'claude-fable-5-1': { effortLevel: 'xhigh' },
-      'z-ai/glm-5.3': { effortLevel: 'low' },
-      'glm-5.3': { effortLevel: 'low' }
+      'z-ai/glm-5.3': { effortLevel: 'low' }
     }
   }));
   configureClaude(claudeSanitizeFile, testUrls, testKey);
   const cSanitized = JSON.parse(fs.readFileSync(claudeSanitizeFile, 'utf8'));
-  assert(cSanitized.model === 'opus', 'Claude model claude-sonnet-5-5 normalized to opus');
-  assert(cSanitized.modelSettings['claude-sonnet-5']?.effortLevel === 'high', 'Claude migrates claude-sonnet-5-5 to claude-sonnet-5');
-  assert(!cSanitized.modelSettings['claude-sonnet-5-5'], 'Claude deletes claude-sonnet-5-5 key');
-  assert(cSanitized.modelSettings['claude-fable-5.1']?.effortLevel === 'xhigh', 'Claude normalizes claude-fable-5-1 to claude-fable-5.1');
-  assert(!cSanitized.modelSettings['claude-fable-5-1'], 'Claude deletes claude-fable-5-1 key');
-  assert(!cSanitized.modelSettings['z-ai/glm-5.3'] && !cSanitized.modelSettings['glm-5.3'], 'Claude removes GLM 5.3 keys');
+  assert(cSanitized.model === 'claude-sonnet-5-5', 'Claude preserves distinct claude-sonnet-5-5 model selection');
+  assert(cSanitized.modelSettings['claude-sonnet-5-5']?.effortLevel === 'high', 'Claude preserves claude-sonnet-5-5 modelSettings');
+  assert(cSanitized.modelSettings['claude-fable-5.2']?.effortLevel === 'xhigh', 'Claude migrates legacy claude-fable-5-1 to claude-fable-5.2');
+  assert(!cSanitized.modelSettings['claude-fable-5-1'], 'Claude deletes legacy claude-fable-5-1 key');
+  assert(cSanitized.modelSettings['z-ai/glm-5.3']?.effortLevel === 'low', 'Claude preserves live z-ai/glm-5.3 settings');
 
   // Claude Code sonnet alias normalization
   const claudeSonnetFile = path.join(tmpDir, 'claude-sonnet.json');
@@ -172,6 +172,7 @@ trust_level = "trusted"
   assert(codexContent.includes('base_url = "https://ghostcli.cloud/v1"'), 'Codex provider table has base_url');
   assert(codexContent.includes('env_key = "GHOSTCLI_API_KEY"'), 'Codex provider table has env_key = "GHOSTCLI_API_KEY"');
   assert(codexContent.includes('wire_api = "responses"'), 'Codex provider table has wire_api = "responses"');
+  assert(codexContent.includes('env_http_headers = { "x-api-key" = "GHOSTCLI_API_KEY" }'), 'Codex provider table includes env_http_headers x-api-key for 307 redirect auth');
 
   // Verify existing custom tables are preserved
   assert(codexContent.includes('[features]') && codexContent.includes('multi_agent = true'), 'Codex preserves [features] table');
@@ -182,27 +183,44 @@ trust_level = "trusted"
   assert(fs.existsSync(expectedCatalog), 'Codex ghostcli-models.json created');
   const catalogData = JSON.parse(fs.readFileSync(expectedCatalog, 'utf8'));
   assert(Array.isArray(catalogData.models) && catalogData.models.some(m => m.slug === 'gpt-6-astra'), 'Codex catalog contains gpt-6-astra');
-  assert(!catalogData.models.some(m => m.slug === 'z-ai/glm-5.3'), 'Codex catalog excludes z-ai/glm-5.3');
-  assert(catalogData.models.every(m => m.context_window >= 1000000 && m.max_context_window >= 1000000), 'Codex catalog sets all models to >= 1M context_window and max_context_window');
-  assert(catalogData.models.every(m => m.model_messages?.context_window >= 1000000 && m.model_messages?.max_context_window >= 1000000), 'Codex catalog sets all model_messages to >= 1M context_window and max_context_window');
-  assert(codexContent.includes('model_context_window = 1048576'), 'Codex config.toml sets model_context_window = 1048576');
+  assert(catalogData.models.some(m => m.slug === 'z-ai/glm-5.3'), 'Codex catalog includes z-ai/glm-5.3');
+  assert(catalogData.models.some(m => m.slug === 'claude-fable-5.2'), 'Codex catalog includes claude-fable-5.2');
+  const codexClaude = catalogData.models.filter(m => m.slug.startsWith('claude-'));
+  const codexNonClaude = catalogData.models.filter(m => !m.slug.startsWith('claude-'));
+  assert(codexClaude.length > 0 && codexClaude.every(m => m.context_window === 256000 && m.max_context_window === 256000), 'Codex catalog caps Claude models at 256K context');
+  assert(codexNonClaude.length > 0 && codexNonClaude.every(m => m.context_window === 1000000 && m.max_context_window === 1000000), 'Codex catalog preserves 1M context for non-Claude models');
+  assert(codexClaude.every(m => m.model_messages?.context_window === 256000), 'Codex catalog caps Claude model_messages at 256K');
+  assert(codexNonClaude.every(m => m.model_messages?.context_window === 1000000), 'Codex catalog preserves 1M model_messages for non-Claude models');
+  assert(!/^\s*model_context_window\s*=/m.test(codexContent), 'Codex config.toml omits global model_context_window so per-model catalog limits apply');
 
-  // Verify existing capped catalog models are upgraded to 1M
-  const cappedCatalogPath = path.join(tmpDir, 'capped-models.json');
-  fs.writeFileSync(cappedCatalogPath, JSON.stringify({
+  // Verify existing 1M Claude catalog models are downgraded to 256K while non-Claude keep 1M
+  const inflatedCatalogPath = path.join(tmpDir, 'inflated-models.json');
+  fs.writeFileSync(inflatedCatalogPath, JSON.stringify({
     models: [
       {
         slug: 'claude-opus-5-5',
-        context_window: 256000,
-        max_context_window: 256000,
-        model_messages: { context_window: 256000, max_context_window: 256000 }
+        context_window: 1048576,
+        max_context_window: 1048576,
+        model_messages: { context_window: 1048576, max_context_window: 1048576 }
+      },
+      {
+        slug: 'z-ai/glm-5.3',
+        context_window: 1000000,
+        max_context_window: 1000000,
+        model_messages: { context_window: 1000000, max_context_window: 1000000 }
       }
     ]
   }));
-  const codexUpgradeFile = path.join(tmpDir, 'codex-upgrade.toml');
-  configureCodex(codexUpgradeFile, testUrls, testKey, false, cappedCatalogPath);
-  const upgradedCatalog = JSON.parse(fs.readFileSync(cappedCatalogPath, 'utf8'));
-  assert(upgradedCatalog.models.every(m => m.context_window >= 1000000 && m.max_context_window >= 1000000 && m.model_messages?.context_window >= 1000000), 'Codex upgrades existing 256K models in catalog to >= 1M');
+  const codexDowngradeFile = path.join(tmpDir, 'codex-downgrade.toml');
+  fs.writeFileSync(codexDowngradeFile, 'model_context_window = 1048576\n');
+  configureCodex(codexDowngradeFile, testUrls, testKey, false, inflatedCatalogPath);
+  const downgradedCatalog = JSON.parse(fs.readFileSync(inflatedCatalogPath, 'utf8'));
+  const downgradedToml = fs.readFileSync(codexDowngradeFile, 'utf8');
+  const dgClaude = downgradedCatalog.models.find(m => m.slug === 'claude-opus-5-5');
+  const dgGlm = downgradedCatalog.models.find(m => m.slug === 'z-ai/glm-5.3');
+  assert(dgClaude?.context_window === 256000 && dgClaude?.model_messages?.context_window === 256000, 'Codex downgrades existing 1M Claude model to 256K cap');
+  assert(dgGlm?.context_window === 1000000 && dgGlm?.model_messages?.context_window === 1000000, 'Codex preserves 1M context for z-ai/glm-5.3');
+  assert(!/^\s*model_context_window\s*=/m.test(downgradedToml), 'Codex removes legacy global model_context_window from config.toml');
 
   // Verify preservation of existing custom model
   const customModelFile = path.join(tmpDir, 'codex-custom.toml');
@@ -221,29 +239,34 @@ trust_level = "trusted"
   assert(hermesContent.includes('default: "ghostcli/claude-opus-5-5"'), 'Hermes default model set');
   assert(hermesContent.includes('ghostcli:'), 'Hermes provider block created');
   assert(hermesContent.includes(`base_url: "https://ghostcli.cloud/v1"`) || hermesContent.includes(`base_url: "https://ghostcli.cloud"`), 'Hermes base_url set');
-  assert(hermesContent.includes('context_length: 1000000'), 'Hermes sets 1M context_length for models');
+  assert(hermesContent.includes('context_length: 256000'), 'Hermes sets 256K context_length for Claude models');
+  assert(hermesContent.includes('context_length: 1000000'), 'Hermes preserves 1M context_length for non-Claude models');
+  assert(!hermesContent.includes('[1m]'), 'Hermes omits deprecated [1m] entries');
 
   // OpenClaw
   const clawFile = path.join(tmpDir, 'openclaw.json');
+  fs.writeFileSync(clawFile, JSON.stringify({ context_window: 1048576 }));
   configureOpenClaw(clawFile, testUrls, testKey);
   const clawData = JSON.parse(fs.readFileSync(clawFile, 'utf8'));
   assert(clawData.base_url === 'https://ghostcli.cloud/v1', 'OpenClaw base_url updated');
   assert(clawData.api_key === testKey, 'OpenClaw api_key set');
-  assert(clawData.context_window >= 1000000, 'OpenClaw context_window set to >= 1M');
+  assert(clawData.context_window === 256000, 'OpenClaw context_window capped at 256K for default Claude model');
 
   // OpenCode
   const opencodeFile = path.join(tmpDir, 'opencode.json');
   configureOpenCode(opencodeFile, testUrls, testKey);
   const ocData = JSON.parse(fs.readFileSync(opencodeFile, 'utf8'));
   assert(ocData.providers.ghostcli.base_url === 'https://ghostcli.cloud/v1', 'OpenCode provider configured');
-  assert(ocData.providers.ghostcli.context_window >= 1000000, 'OpenCode provider context_window set to >= 1M');
+  assert(ocData.providers.ghostcli.models['claude-opus-5-5']?.context_window === 256000, 'OpenCode caps Claude model context_window at 256K');
+  assert(ocData.providers.ghostcli.models['z-ai/glm-5.3']?.context_window === 1000000, 'OpenCode preserves 1M context_window for non-Claude models');
 
   // Oh My Pi (omp)
   const ompFile = path.join(tmpDir, 'omp.json');
+  fs.writeFileSync(ompFile, JSON.stringify({ models: { context_window: 1048576 } }));
   configureOmp(ompFile, testUrls, testKey);
   const ompData = JSON.parse(fs.readFileSync(ompFile, 'utf8'));
   assert(ompData.models.base_url === 'https://ghostcli.cloud/v1', 'Oh My Pi (omp) models.base_url updated');
-  assert(ompData.models.context_window >= 1000000, 'Oh My Pi (omp) models.context_window set to >= 1M');
+  assert(ompData.models.context_window === 256000, 'Oh My Pi (omp) models.context_window capped at 256K');
 
   // Visual Studio Code
   const vscodeFile = path.join(tmpDir, 'vscode-settings.json');
@@ -261,7 +284,7 @@ trust_level = "trusted"
   assert(vsData[envKey].ANTHROPIC_BASE_URL === 'https://ghostcli.cloud', 'VS Code terminal ANTHROPIC_BASE_URL configured');
   assert(vsData[envKey].OPENAI_BASE_URL === 'https://ghostcli.cloud/v1', 'VS Code terminal OPENAI_BASE_URL configured');
   assert(vsData[envKey].GHOSTCLI_API_KEY === testKey, 'VS Code terminal GHOSTCLI_API_KEY configured');
-  assert(vsData[envKey].CLAUDE_CODE_DISABLE_1M_CONTEXT === '0', 'VS Code terminal enables 1M context window');
+  assert(vsData[envKey].CLAUDE_CODE_DISABLE_1M_CONTEXT === '1', 'VS Code terminal disables 1M context window');
   assert(fs.existsSync(vsRes.backup), 'VS Code backup created');
 
   // Fresh file creation when settings.json does not exist
@@ -306,36 +329,65 @@ trust_level = "trusted"
   assert(profileData.inferenceGatewayApiKey === testKey, 'Claude Desktop 3P API Key set');
   assert(profileData.inferenceGatewayAuthScheme === 'bearer', 'Claude Desktop 3P auth scheme is bearer');
   assert(profileData.modelDiscoveryEnabled === true, 'Claude Desktop 3P modelDiscoveryEnabled is true');
-  assert(profileData.maxContextWindow >= 1000000, 'Claude Desktop 3P maxContextWindow set to >= 1M');
+  assert(profileData.modelPrefer1mContext === false, 'Claude Desktop 3P disables modelPrefer1mContext');
+  assert(profileData.maxContextWindow === 256000 && profileData.contextWindow === 256000, 'Claude Desktop 3P maxContextWindow capped at 256K');
+  assert(Array.isArray(metaData.entries) && metaData.entries.some(e => e.id === metaData.appliedId), 'Claude Desktop 3P _meta.json preserves entries array');
+
+  // Claude Desktop 3P existing profile preservation (e.g. Linux Default profile UUID)
+  const existingDesk3pDir = path.join(tmpDir, 'Claude-3p-existing');
+  const existingLibDir = path.join(existingDesk3pDir, 'configLibrary');
+  fs.mkdirSync(existingLibDir, { recursive: true });
+  const customUuid = 'b8b1dbd4-a2dc-44c6-9007-17958ca8dfea';
+  fs.writeFileSync(path.join(existingLibDir, '_meta.json'), JSON.stringify({
+    appliedId: customUuid,
+    entries: [{ id: customUuid, name: 'Default' }]
+  }));
+  fs.writeFileSync(path.join(existingLibDir, `${customUuid}.json`), JSON.stringify({
+    inferenceGatewayBaseUrl: 'https://ghostcli.cloud/',
+    modelPrefer1mContext: true,
+    defaultModelEffort: 'medium',
+    inferenceCredentialKind: 'static'
+  }));
+  configureClaudeDesktop(desktop1pFile, testUrls, testKey, false, existingDesk3pDir);
+  const preservedMeta = JSON.parse(fs.readFileSync(path.join(existingLibDir, '_meta.json'), 'utf8'));
+  const preservedProf = JSON.parse(fs.readFileSync(path.join(existingLibDir, `${customUuid}.json`), 'utf8'));
+  assert(preservedMeta.appliedId === customUuid && preservedMeta.entries.length === 1, 'Claude Desktop preserves existing appliedId and entries');
+  assert(preservedProf.modelPrefer1mContext === false && preservedProf.maxContextWindow === 256000, 'Claude Desktop disables 1M and caps existing profile at 256K');
+  assert(preservedProf.defaultModelEffort === 'medium' && preservedProf.inferenceCredentialKind === 'static', 'Claude Desktop preserves extra profile fields');
 
   // Context window inspection checks
   const claudeCtxCheck = inspectHarnessContext('claude', claudeFile);
-  assert(claudeCtxCheck.ok === true, 'inspectHarnessContext confirms Claude Code 1M context is enabled');
+  assert(claudeCtxCheck.ok === true, 'inspectHarnessContext confirms Claude Code 256K cap / 1M disabled');
 
   const codexCtxCheck = inspectHarnessContext('codex', codexFile);
-  assert(codexCtxCheck.ok === true, 'inspectHarnessContext confirms Codex CLI all models are at 1M context');
+  assert(codexCtxCheck.ok === true, 'inspectHarnessContext confirms Codex CLI per-model context & x-api-key redirect auth');
 
-  const cappedCodexToml = path.join(tmpDir, 'capped-check.toml');
-  const cappedJson = path.join(tmpDir, 'capped-check-models.json');
-  fs.writeFileSync(cappedJson, JSON.stringify({
-    models: [{ slug: 'claude-opus-5-5', context_window: 256000, max_context_window: 256000 }]
+  const inflatedCodexToml = path.join(tmpDir, 'inflated-check.toml');
+  const inflatedJson = path.join(tmpDir, 'inflated-check-models.json');
+  fs.writeFileSync(inflatedJson, JSON.stringify({
+    models: [{ slug: 'claude-opus-5-5', context_window: 1000000, max_context_window: 1000000 }]
   }));
-  fs.writeFileSync(cappedCodexToml, `model_catalog_json = "${cappedJson.replaceAll('\\', '/')}"\n`);
-  const cappedCheck = inspectHarnessContext('codex', cappedCodexToml);
-  assert(cappedCheck.ok === false, 'inspectHarnessContext detects capped 256K models in Codex catalog');
+  fs.writeFileSync(inflatedCodexToml, `model_catalog_json = "${inflatedJson.replaceAll('\\', '/')}"\n`);
+  const inflatedCheck = inspectHarnessContext('codex', inflatedCodexToml);
+  assert(inflatedCheck.ok === false, 'inspectHarnessContext flags 1M Claude models exceeding 256K cap in Codex catalog');
 
-  // extractModelSpecs resolution across data[] and models[] and filtering offline models
+  // extractModelSpecs resolution across data[] and models[], per-model context (256K Claude, 1M non-Claude) & real max_output_tokens
   const specs = extractModelSpecs({
     models: [
       { slug: 'claude-opus-5-5', display_name: 'Claude Opus 5.5', context_window: 256000, max_context_window: 256000 },
-      { slug: 'z-ai/glm-5.3', display_name: 'GLM 5.3', context_window: 1000000, max_context_window: 1000000 }
+      { slug: 'z-ai/glm-5.3', display_name: 'GLM 5.3', context_window: 1000000, max_context_window: 1000000 },
+      { slug: 'z-ai/glm-5.3-flash', display_name: 'GLM 5.3 Flash', context_window: 1000000 }
     ],
     data: [
-      { id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5', context_window: 1000000, max_input_tokens: 1000000, max_output_tokens: 128000 },
-      { id: 'z-ai/glm-5.3', display_name: 'GLM 5.3', context_window: 1000000, max_input_tokens: 1000000, max_output_tokens: 128000 }
+      { id: 'claude-opus-5-5[1m]', display_name: 'Claude Opus 5.5 (1M)', description: 'Janela de 1M de contexto — Enterprise', context_window: 1000000, max_input_tokens: 1000000, max_output_tokens: 128000 },
+      { id: 'z-ai/glm-5.3[1m]', display_name: 'GLM 5.3', context_window: 1000000, max_input_tokens: 1000000, max_output_tokens: 128000 },
+      { id: 'z-ai/glm-5.3-flash[1m]', display_name: 'GLM 5.3 Flash', context_window: 1000000, max_input_tokens: 1000000, max_output_tokens: 8192 }
     ]
   }, ['z-ai/glm-5.3']);
-  assert(specs.length === 1 && specs[0].contextWindow === 1000000 && specs[0].maxOutputTokens === 128000, 'extractModelSpecs resolves highest context window and filters out offline z-ai/glm-5.3');
+  const opusSpec = specs.find(s => s.id === 'claude-opus-5-5');
+  const flashSpec = specs.find(s => s.id === 'z-ai/glm-5.3-flash');
+  assert(specs.length === 2 && opusSpec?.contextWindow === 256000 && opusSpec?.maxOutputTokens === 128000, 'extractModelSpecs caps Claude at 256K and filters offline models');
+  assert(flashSpec?.contextWindow === 1000000 && flashSpec?.maxOutputTokens === 8192, 'extractModelSpecs keeps non-Claude 1M context and explicit 8192 maxOutputTokens');
 
   const allLiveSpecs = extractModelSpecs({
     models: [
@@ -343,10 +395,15 @@ trust_level = "trusted"
       { slug: 'z-ai/glm-5.3', display_name: 'GLM 5.3', context_window: 1000000, max_context_window: 1000000 }
     ]
   });
-  assert(allLiveSpecs.length === 2 && allLiveSpecs.some(s => s.id === 'z-ai/glm-5.3'), 'extractModelSpecs preserves active models when live');
-  assert(!hermesContent.includes('glm-5.3'), 'Hermes excludes offline z-ai/glm-5.3');
-  assert(!ocData.providers.ghostcli.models['z-ai/glm-5.3'], 'OpenCode excludes offline z-ai/glm-5.3');
-  assert(!profileData.inferenceModels.includes('z-ai/glm-5.3'), 'Claude Desktop 3P excludes offline z-ai/glm-5.3');
+  assert(
+    allLiveSpecs.length === 2 &&
+    allLiveSpecs.find(s => s.id === 'claude-opus-5-5')?.contextWindow === 256000 &&
+    allLiveSpecs.find(s => s.id === 'z-ai/glm-5.3')?.contextWindow === 1000000,
+    'extractModelSpecs preserves per-model context windows (256K Claude, 1M non-Claude)'
+  );
+  assert(hermesContent.includes('z-ai/glm-5.3:'), 'Hermes includes live z-ai/glm-5.3');
+  assert(ocData.providers.ghostcli.models['z-ai/glm-5.3']?.context_window === 1000000, 'OpenCode includes live z-ai/glm-5.3 at 1M');
+  assert(profileData.inferenceModels.includes('z-ai/glm-5.3'), 'Claude Desktop 3P includes live z-ai/glm-5.3');
 
   // Open Design (Dual-Harness app-config.json + Simultaneous Claude & Astra model-routes.json)
   const openDesignFile = path.join(tmpDir, 'Open Design', 'namespaces', 'release-stable-win', 'data', 'app-config.json');
@@ -388,9 +445,10 @@ trust_level = "trusted"
   const routesCfg = JSON.parse(fs.readFileSync(mmdRoutesFile, 'utf8'));
   assert(routesCfg.routes?.['claude-opus-5-5']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes claude-opus-5-5');
   assert(routesCfg.routes?.['claude-sonnet-5']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes claude-sonnet-5');
-  assert(routesCfg.routes?.['claude-fable-5.1']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes claude-fable-5.1');
+  assert(routesCfg.routes?.['claude-sonnet-5-5']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes claude-sonnet-5-5');
+  assert(routesCfg.routes?.['claude-fable-5.2']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes claude-fable-5.2');
   assert(routesCfg.routes?.['gpt-6-astra']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes gpt-6-astra simultaneously with Claude models');
-  assert(!routesCfg.routes?.['z-ai/glm-5.3'], 'MMD routes excludes offline z-ai/glm-5.3');
+  assert(routesCfg.routes?.['z-ai/glm-5.3']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes live z-ai/glm-5.3');
 
   const odCtxCheck = inspectHarnessContext('opendesign', openDesignFile);
   assert(odCtxCheck.ok === true && odCtxCheck.detail.includes('Claude + Astra'), 'inspectHarnessContext confirms Open Design simultaneous Claude + Astra routing');
@@ -468,6 +526,7 @@ console.log('\n[Test Suite 5: Configured Detection & Management Hub]');
     const detected = detectHarnesses();
     assert(detected.opencode.currentEndpoint === 'https://opencode.ghostcli.cloud/v1', 'detectHarnesses correctly detects OpenCode endpoint from providers.ghostcli.base_url');
     assert(detected.opencode.configExists === true, 'detectHarnesses marks OpenCode configExists true');
+    assert(detected.codex.installed === Boolean(detected.codex.bin), 'detectHarnesses only marks Codex installed when a binary is found');
   } finally {
     if (origAppData !== undefined) process.env.APPDATA = origAppData; else delete process.env.APPDATA;
     if (origXdg !== undefined) process.env.XDG_CONFIG_HOME = origXdg; else delete process.env.XDG_CONFIG_HOME;
@@ -570,7 +629,10 @@ console.log('\n[Test Suite 7: Dynamic Model Synchronization & Heimdall Integrati
 
   const resolved = resolveModelSpecs(mockRemoteModels);
   assert(resolved.length === 5, 'resolveModelSpecs deduplicates [1m] suffixes');
-  assert(resolved.every(m => m.contextWindow >= 1000000), 'All resolved models have >= 1M context');
+  const resolvedClaude = resolved.filter(m => m.id.startsWith('claude-'));
+  const resolvedNonClaude = resolved.filter(m => !m.id.startsWith('claude-'));
+  assert(resolvedClaude.every(m => m.contextWindow === 256000 && m.context === '256K'), 'Claude models capped at 256K context');
+  assert(resolvedNonClaude.every(m => m.contextWindow === 1000000 && m.context === '1M'), 'Non-Claude models preserve 1M context');
   assert(resolved.some(m => m.id === 'z-ai/glm-5.3'), 'resolveModelSpecs includes z-ai/glm-5.3');
   assert(resolved.some(m => m.id === 'z-ai/glm-5.3-flash'), 'resolveModelSpecs includes z-ai/glm-5.3-flash');
   assert(resolved.some(m => m.id === 'gpt-6-astra'), 'resolveModelSpecs includes gpt-6-astra');
@@ -676,22 +738,22 @@ console.log('\n[Test Suite 8: IPv4 & IPv6 Transport & Model Validation]');
   ]);
   assert(
     dedupedStrings.length === 3 &&
-    dedupedStrings.includes('claude-sonnet-5[1m]') &&
-    dedupedStrings.includes('claude-opus-5[1m]') &&
+    dedupedStrings.includes('claude-sonnet-5') &&
+    dedupedStrings.includes('claude-opus-5') &&
     dedupedStrings.includes('gpt-6-astra'),
-    'deduplicateModelsByHighestContext prefers [1m] over regular regardless of order'
+    'deduplicateModelsByHighestContext strips [1m] suffixes and returns base IDs regardless of order'
   );
 
   const dedupedObjects = deduplicateModelsByHighestContext([
-    { id: 'model-a', context_window: 200000 },
+    { id: 'model-a', context_window: 256000 },
     { id: 'model-a[1m]', context_window: 1000000 },
-    { id: 'model-b', context_window: 200000 }
+    { id: 'model-b[1m]', context_window: 1000000 }
   ]);
   assert(
     dedupedObjects.length === 2 &&
-    dedupedObjects.includes('model-a[1m]') &&
+    dedupedObjects.includes('model-a') &&
     dedupedObjects.includes('model-b'),
-    'deduplicateModelsByHighestContext keeps higher context model and preserves singletons'
+    'deduplicateModelsByHighestContext normalizes [1m] entries to base model IDs'
   );
 
   const createMockApiServer = () => http.createServer((req, res) => {
@@ -704,6 +766,18 @@ console.log('\n[Test Suite 8: IPv4 & IPv6 Transport & Model Validation]');
       let body = '';
       req.on('data', chunk => { body += chunk; });
       req.on('end', () => {
+        let parsed = {};
+        try { parsed = JSON.parse(body); } catch {}
+        if (parsed.model === 'unstable-502-model') {
+          res.writeHead(502, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'unstable upstream' } }));
+          return;
+        }
+        if (parsed.model === 'missing-404-model') {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'model not found' } }));
+          return;
+        }
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ content: [{ type: 'text', text: '56' }] }));
       });
@@ -727,8 +801,10 @@ console.log('\n[Test Suite 8: IPv4 & IPv6 Transport & Model Validation]');
     const v6ProbeOnV4Only = await probeEndpoint(`http://localhost:${v4Port}`, 'gcli_test_key', 5000, { ipMode: 'ipv6' });
     assert(v6ProbeOnV4Only.ok === false, 'probeEndpoint fails over IPv6 when server is IPv4-only');
 
-    const v4Health = await checkModelsHealth(`http://localhost:${v4Port}`, 'gcli_test_key', ['test-model'], 5000, { ipMode: 'ipv4' });
-    assert(v4Health.liveModels.length === 1, 'checkModelsHealth detects live model over IPv4');
+    const v4Health = await checkModelsHealth(`http://localhost:${v4Port}`, 'gcli_test_key', ['test-model', 'unstable-502-model', 'missing-404-model'], 5000, { ipMode: 'ipv4' });
+    assert(v4Health.liveModels.includes('test-model'), 'checkModelsHealth detects live model over IPv4');
+    assert(v4Health.liveModels.includes('unstable-502-model') && v4Health.slowModels.includes('unstable-502-model'), 'checkModelsHealth preserves transient HTTP 502 models instead of purging them');
+    assert(v4Health.deadModels.includes('missing-404-model') && !v4Health.liveModels.includes('missing-404-model'), 'checkModelsHealth filters out definitive HTTP 404 models');
 
     const v4Model = await testSingleModel(`http://localhost:${v4Port}`, 'gcli_test_key', 'test-model', { ipMode: 'ipv4', turns: 1 });
     assert(v4Model.statusCategory === 'HEALTHY', 'testSingleModel passes over IPv4');
