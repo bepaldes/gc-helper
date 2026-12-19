@@ -73,7 +73,7 @@ function buildCodexModelEntry(slug, displayName, priority, contextWindow = null,
 
 export const DEFAULT_GHOSTCLI_MODELS = {
   models: [
-    buildCodexModelEntry('gpt-6-astra', 'GPT-6 Astra', 1, 1000000),
+    buildCodexModelEntry('gpt-6-astra', 'GPT-6 Astra', 1, 256000),
     buildCodexModelEntry('claude-sonnet-5', 'Claude Sonnet 5', 2, 256000),
     buildCodexModelEntry('claude-sonnet-5-5', 'Claude Sonnet 5.5', 3, 256000),
     buildCodexModelEntry('claude-opus-5-5', 'Claude Opus 5.5', 4, 256000),

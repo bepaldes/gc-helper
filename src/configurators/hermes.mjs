@@ -26,7 +26,7 @@ export function configureHermes(configPath, urls, apiKey, dryRun = false, models
         { id: 'claude-sonnet-5', contextWindow: 256000 },
         { id: 'claude-sonnet-5-5', contextWindow: 256000 },
         { id: 'claude-fable-5.2', contextWindow: 256000 },
-        { id: 'gpt-6-astra', contextWindow: 1000000 },
+        { id: 'gpt-6-astra', contextWindow: 256000 },
         { id: 'z-ai/glm-5.3', contextWindow: 1000000 }
       ];
 

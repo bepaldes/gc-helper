@@ -14,6 +14,11 @@ export function isClaudeModel(modelId = '') {
   return /^claude-/i.test(String(modelId || '').trim());
 }
 
+export function isCappedContextModel(modelId = '') {
+  const id = String(modelId || '').trim().replace(/\[1m\]$/i, '');
+  return /^claude-/i.test(id) || /^gpt-6-astra$/i.test(id);
+}
+
 export function clampContextWindow(value, fallback = MAX_CONTEXT_WINDOW) {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) return fallback;
@@ -21,12 +26,13 @@ export function clampContextWindow(value, fallback = MAX_CONTEXT_WINDOW) {
 }
 
 export function resolveModelContextWindow(modelId, value, fallback = null) {
-  const defaultFallback = fallback ?? (isClaudeModel(modelId) ? CLAUDE_MAX_CONTEXT_WINDOW : 1000000);
+  const capped = isCappedContextModel(modelId);
+  const defaultFallback = fallback ?? (capped ? CLAUDE_MAX_CONTEXT_WINDOW : 1000000);
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) {
-    return isClaudeModel(modelId) ? Math.min(defaultFallback, CLAUDE_MAX_CONTEXT_WINDOW) : defaultFallback;
+    return capped ? Math.min(defaultFallback, CLAUDE_MAX_CONTEXT_WINDOW) : defaultFallback;
   }
-  return isClaudeModel(modelId) ? Math.min(num, CLAUDE_MAX_CONTEXT_WINDOW) : num;
+  return capped ? Math.min(num, CLAUDE_MAX_CONTEXT_WINDOW) : num;
 }
 
 export function formatContextLabel(tokens) {

@@ -186,11 +186,14 @@ trust_level = "trusted"
   assert(catalogData.models.some(m => m.slug === 'z-ai/glm-5.3'), 'Codex catalog includes z-ai/glm-5.3');
   assert(catalogData.models.some(m => m.slug === 'claude-fable-5.2'), 'Codex catalog includes claude-fable-5.2');
   const codexClaude = catalogData.models.filter(m => m.slug.startsWith('claude-'));
-  const codexNonClaude = catalogData.models.filter(m => !m.slug.startsWith('claude-'));
+  const codexAstra = catalogData.models.find(m => m.slug === 'gpt-6-astra');
+  const codexNonClaude = catalogData.models.filter(m => !m.slug.startsWith('claude-') && m.slug !== 'gpt-6-astra');
   assert(codexClaude.length > 0 && codexClaude.every(m => m.context_window === 256000 && m.max_context_window === 256000), 'Codex catalog caps Claude models at 256K context');
-  assert(codexNonClaude.length > 0 && codexNonClaude.every(m => m.context_window === 1000000 && m.max_context_window === 1000000), 'Codex catalog preserves 1M context for non-Claude models');
+  assert(codexAstra?.context_window === 256000 && codexAstra?.max_context_window === 256000, 'Codex catalog caps gpt-6-astra at 256K context');
+  assert(codexNonClaude.length > 0 && codexNonClaude.every(m => m.context_window === 1000000 && m.max_context_window === 1000000), 'Codex catalog preserves 1M context for other non-Claude models');
   assert(codexClaude.every(m => m.model_messages?.context_window === 256000), 'Codex catalog caps Claude model_messages at 256K');
-  assert(codexNonClaude.every(m => m.model_messages?.context_window === 1000000), 'Codex catalog preserves 1M model_messages for non-Claude models');
+  assert(codexAstra?.model_messages?.context_window === 256000, 'Codex catalog caps gpt-6-astra model_messages at 256K');
+  assert(codexNonClaude.every(m => m.model_messages?.context_window === 1000000), 'Codex catalog preserves 1M model_messages for other non-Claude models');
   assert(!/^\s*model_context_window\s*=/m.test(codexContent), 'Codex config.toml omits global model_context_window so per-model catalog limits apply');
 
   // Verify existing 1M Claude catalog models are downgraded to 256K while non-Claude keep 1M
@@ -630,9 +633,11 @@ console.log('\n[Test Suite 7: Dynamic Model Synchronization & Heimdall Integrati
   const resolved = resolveModelSpecs(mockRemoteModels);
   assert(resolved.length === 5, 'resolveModelSpecs deduplicates [1m] suffixes');
   const resolvedClaude = resolved.filter(m => m.id.startsWith('claude-'));
-  const resolvedNonClaude = resolved.filter(m => !m.id.startsWith('claude-'));
+  const resolvedAstra = resolved.find(m => m.id === 'gpt-6-astra');
+  const resolvedNonClaude = resolved.filter(m => !m.id.startsWith('claude-') && m.id !== 'gpt-6-astra');
   assert(resolvedClaude.every(m => m.contextWindow === 256000 && m.context === '256K'), 'Claude models capped at 256K context');
-  assert(resolvedNonClaude.every(m => m.contextWindow === 1000000 && m.context === '1M'), 'Non-Claude models preserve 1M context');
+  assert(resolvedAstra?.contextWindow === 256000 && resolvedAstra?.context === '256K', 'gpt-6-astra capped at 256K context');
+  assert(resolvedNonClaude.every(m => m.contextWindow === 1000000 && m.context === '1M'), 'Other non-Claude models preserve 1M context');
   assert(resolved.some(m => m.id === 'z-ai/glm-5.3'), 'resolveModelSpecs includes z-ai/glm-5.3');
   assert(resolved.some(m => m.id === 'z-ai/glm-5.3-flash'), 'resolveModelSpecs includes z-ai/glm-5.3-flash');
   assert(resolved.some(m => m.id === 'gpt-6-astra'), 'resolveModelSpecs includes gpt-6-astra');
