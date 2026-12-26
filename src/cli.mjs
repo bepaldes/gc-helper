@@ -18,6 +18,7 @@ import { configureEnvironmentVariables } from './env.mjs';
 import { VERSION } from './version.mjs';
 import { runSyncModels, readModelsCache } from './models.mjs';
 import { runTestAllModels } from './test-models.mjs';
+import { runSoak } from './soak.mjs';
 import { tuiSelect, tuiMultiSelect, tuiConfirm, tuiInput } from './tui.mjs';
 
 const colors = {
@@ -80,6 +81,8 @@ export function parseArgs(args) {
       options.command = 'sync-models';
     } else if (arg === 'test-models' || arg === '--test-models' || arg === 'testmodels' || arg === 'probe') {
       options.command = 'test-models';
+    } else if (arg === 'soak' || arg === '--soak') {
+      options.command = 'soak';
     } else if (arg === 'setup' || arg === '--setup') {
       options.command = 'setup';
     } else if (arg === '--reconfigure' || arg === 'reconfigure' || arg === '--force' || arg === '-f') {
@@ -104,7 +107,9 @@ export function parseArgs(args) {
     } else if (arg === '--dry-run') {
       options.dryRun = true;
     } else if (arg === '--timeout' && args[i + 1]) {
-      options.timeoutMs = parseInt(args[++i], 10) || 25000;
+      const rawTimeout = args[++i];
+      options.timeout = rawTimeout;
+      options.timeoutMs = parseInt(rawTimeout, 10) || 25000;
     } else if ((arg === '--turns' || arg === '-t') && args[i + 1]) {
       options.turns = parseInt(args[++i], 10) || 3;
     } else if ((arg === '--model' || arg === '-m') && args[i + 1]) {
@@ -117,6 +122,22 @@ export function parseArgs(args) {
       options.ipMode = sawIpv4 ? 'both' : 'ipv6';
     } else if ((arg === '--ip' || arg === '--ip-version') && args[i + 1]) {
       options.ipMode = normalizeIpMode(args[++i]);
+    } else if (arg === '--duration' && args[i + 1]) {
+      options.duration = args[++i];
+    } else if (arg === '--interval' && args[i + 1]) {
+      options.interval = args[++i];
+    } else if (arg === '--models' && args[i + 1]) {
+      options.models = args[++i].split(',').map(s => s.trim()).filter(Boolean);
+    } else if (arg === '--out' && args[i + 1]) {
+      options.out = args[++i];
+    } else if (arg === '--once') {
+      options.once = true;
+    } else if (arg === '--skip-api') {
+      options.skipApi = true;
+    } else if (arg === '--skip-claude') {
+      options.skipClaude = true;
+    } else if (arg === '--skip-codex') {
+      options.skipCodex = true;
     }
   }
 
@@ -138,6 +159,7 @@ ${colors.bold}COMMANDS:${colors.reset}
   ${colors.green}sync${colors.reset}        Fast re-sync detected harnesses using existing credentials
   ${colors.green}sync-models${colors.reset} Discover, test, and sync live models across AI harnesses & Heimdall
   ${colors.green}test-models${colors.reset} Deep multi-turn response & reasoning test across all models
+  ${colors.green}soak${colors.reset}        Autonomous multi-mode probe (API, Claude, Codex) over 12h/24h
   ${colors.green}audit${colors.reset}       Deep ecosystem connection & model inspection
   ${colors.green}help${colors.reset}        Show this manual
 
@@ -365,7 +387,7 @@ export async function runPostInstallMenu(options = {}) {
   }
 }
 
-export { runSyncModels, runTestAllModels };
+export { runSyncModels, runTestAllModels, runSoak };
 
 export async function runSetup(options = {}) {
   if (options.help) {

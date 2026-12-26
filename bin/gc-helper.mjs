@@ -4,7 +4,7 @@
  * GC-Helper — CLI Executable Entrypoint
  */
 
-import { parseArgs, runSetup, runAudit, runSync, runSyncModels, runTestAllModels, printVersion } from '../src/cli.mjs';
+import { parseArgs, runSetup, runAudit, runSync, runSyncModels, runTestAllModels, runSoak, printVersion } from '../src/cli.mjs';
 import { startUpdateNotifier } from '../src/update.mjs';
 
 const options = parseArgs(process.argv.slice(2));
@@ -25,6 +25,8 @@ try {
     await runSyncModels(options);
   } else if (options.command === 'test-models') {
     await runTestAllModels(options);
+  } else if (options.command === 'soak') {
+    await runSoak(options);
   } else {
     await runSetup(options);
   }

@@ -21,6 +21,7 @@
     "sync": "node bin/gc-helper.mjs sync",
     "sync-models": "node bin/gc-helper.mjs sync-models",
     "test-models": "node bin/gc-helper.mjs test-models",
+    "soak": "node bin/gc-helper.mjs soak",
     "audit": "node bin/gc-helper.mjs audit",
     "test": "node test/test.mjs",
     "prepublishOnly": "node test/test.mjs"

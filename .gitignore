@@ -1,6 +1,7 @@
 node_modules/
 *.bak
 *.log
+logs/soak/
 .env
 .DS_Store
 Thumbs.db

@@ -11,6 +11,16 @@ import { normalizeUrls, probeEndpoint, extractModelSpecs } from '../src/audit.mj
 import { parseArgs } from '../src/cli.mjs';
 import { normalizeIpMode, resolveIpTargets, ipFamilyFromMode, formatIpLabel } from '../src/net.mjs';
 import { testSingleModel, runTestAllModels, deduplicateModelsByHighestContext } from '../src/test-models.mjs';
+import {
+  parseDurationMs,
+  formatDurationShort,
+  redactSecrets,
+  buildShortPrompt,
+  buildReasoningPrompt,
+  renderSummaryMarkdown,
+  parseClaudeStreamJson,
+  parseCodexJsonl
+} from '../src/soak.mjs';
 import { isConfigured, detectConfiguredEndpoint, inspectHarnessContext, detectHeimdall, detectHarnesses } from '../src/detect.mjs';
 import { resolveModelSpecs, writeModelsCache, readModelsCache, syncModelsToHeimdall, syncModelsToHarnesses, checkModelsHealth } from '../src/models.mjs';
 import { configureClaude } from '../src/configurators/claude.mjs';
@@ -714,6 +724,27 @@ console.log('\n[Test Suite 7: Dynamic Model Synchronization & Heimdall Integrati
   const claudeJson = JSON.parse(fs.readFileSync(claudeSyncFile, 'utf8'));
   assert(claudeJson.modelSettings?.['z-ai/glm-5.3'], 'Claude Code synced config includes z-ai/glm-5.3');
   assert(claudeJson.modelSettings?.['z-ai/glm-5.3-flash'], 'Claude Code synced config includes z-ai/glm-5.3-flash');
+
+  // Claude Code prunes stale modelSettings and skips hardcoded defaults when live models are passed
+  const claudePruneFile = path.join(tmpDir, 'claude-prune.json');
+  fs.writeFileSync(claudePruneFile, JSON.stringify({
+    model: 'claude-opus-5-6',
+    modelSettings: {
+      'claude-opus-5-5': { effortLevel: 'high' },
+      'claude-fable-5.1': { effortLevel: 'medium' },
+      'claude-opus-5-6': { effortLevel: 'high' }
+    }
+  }));
+  configureClaude(claudePruneFile, testUrls, testKey, false, [
+    { id: 'claude-opus-5-6' },
+    { id: 'claude-sonnet-5' }
+  ]);
+  const cPruned = JSON.parse(fs.readFileSync(claudePruneFile, 'utf8'));
+  assert(cPruned.modelSettings['claude-opus-5-6']?.effortLevel === 'high', 'Claude preserves effortLevel for live models during sync');
+  assert(cPruned.modelSettings['claude-sonnet-5']?.effortLevel === 'medium', 'Claude adds missing live models during sync');
+  assert(!('claude-opus-5-5' in cPruned.modelSettings), 'Claude prunes removed claude-opus-5-5 when live models are synced');
+  assert(!('claude-fable-5.1' in cPruned.modelSettings), 'Claude prunes stale claude-fable-5.1 when live models are synced');
+  assert(!('claude-fable-5.2' in cPruned.modelSettings), 'Claude does not re-add hardcoded defaults missing from live models');
 }
 
 // 8. IPv4 & IPv6 Transport, API Validation & Model Testing
@@ -861,6 +892,62 @@ console.log('\n[Test Suite 8: IPv4 & IPv6 Transport & Model Validation]');
     }
   }
 }
+
+console.log('\n--- Testing Soak Probe Helpers & CLI Parsing ---');
+assert(parseDurationMs('12h', 1000) === 43200000, 'parseDurationMs parses 12h');
+assert(parseDurationMs('30m', 1000) === 1800000, 'parseDurationMs parses 30m');
+assert(parseDurationMs('120s', 1000) === 120000, 'parseDurationMs parses 120s');
+assert(parseDurationMs('500ms', 1000) === 500, 'parseDurationMs parses 500ms');
+assert(parseDurationMs('invalid', 9999) === 9999, 'parseDurationMs falls back on invalid input');
+assert(formatDurationShort(45230) === '45.23s', 'formatDurationShort formats seconds');
+assert(formatDurationShort(90000) === '1m 30s', 'formatDurationShort formats minutes and seconds');
+assert(formatDurationShort(3600000) === '1h', 'formatDurationShort formats hours');
+assert(!redactSecrets('key gcli_secret123456', 'gcli_secret123456').includes('secret123456'), 'redactSecrets strips GhostCLI keys');
+
+const soakShort = buildShortPrompt(() => 0.5);
+assert(soakShort.prompt.includes('[ref:') && soakShort.validate(`OK ${soakShort.expected}`), 'buildShortPrompt validates exact answer');
+assert(!soakShort.validate('OK 999999'), 'buildShortPrompt rejects wrong answer');
+
+const soakDeep = buildReasoningPrompt();
+assert(soakDeep.prompt.includes('[ref:'), 'buildReasoningPrompt includes nonce');
+assert(soakDeep.validate('Ana: dog, tea\nBruno: bird, juice\nCarla: cat, coffee'), 'buildReasoningPrompt accepts canonical solution');
+assert(!soakDeep.validate('Ana: dog, tea\nBruno: bird, coffee\nCarla: cat, juice'), 'buildReasoningPrompt rejects clue-4 violation');
+
+const soakParsed = parseArgs(['soak', '--duration', '24h', '--interval', '15m', '--timeout', '120s', '--models', 'claude-opus-5-5,gpt-6-astra', '--out', './logs/soak', '--once', '--skip-codex']);
+assert(soakParsed.command === 'soak', 'parseArgs recognizes soak command');
+assert(soakParsed.duration === '24h' && soakParsed.interval === '15m' && soakParsed.timeout === '120s', 'parseArgs preserves soak durations');
+assert(soakParsed.models.length === 2 && soakParsed.models[0] === 'claude-opus-5-5', 'parseArgs parses --models list');
+assert(soakParsed.out === './logs/soak' && soakParsed.once === true && soakParsed.skipCodex === true, 'parseArgs parses soak flags');
+
+const summaryMd = renderSummaryMarkdown([
+  { ts: '2026-12-21T00:00:00Z', cycle: 1, layer: 'api', mode: 'short', model: 'gpt-6-astra', status: 'OK', elapsedSec: 1.2, ok: true, thinkingPresent: false, answerValid: true, error: null },
+  { ts: '2026-12-21T00:00:02Z', cycle: 1, layer: 'api', mode: 'deep', model: 'gpt-6-astra', status: 'OK', elapsedSec: 4.5, ok: true, thinkingPresent: true, answerValid: true, error: null },
+  { ts: '2026-12-21T00:00:10Z', cycle: 1, layer: 'claude', mode: 'auto', model: 'gpt-6-astra', status: 'TIMEOUT', elapsedSec: 120, ok: false, thinkingPresent: false, answerValid: false, error: 'Timeout after 120s' }
+], { startedAt: '2026-12-21T00:00:00Z', endpoint: 'https://ghostcli.cloud', durationLabel: '12h', intervalLabel: '30m', timeoutLabel: '2m', completedCycles: 1 });
+assert(summaryMd.includes('## Direct Uncached API Summary') && summaryMd.includes('100%'), 'renderSummaryMarkdown renders API summary table');
+assert(summaryMd.includes('## Headless Harness Mode Comparison') && summaryMd.includes('claude:auto'), 'renderSummaryMarkdown renders harness mode comparison');
+assert(summaryMd.includes('## Recent Failures (Last 10)') && summaryMd.includes('Timeout after 120s'), 'renderSummaryMarkdown renders recent failures');
+
+assert(summaryMd.includes('## Recent Failures (Last 10)') && summaryMd.includes('Timeout after 120s'), 'renderSummaryMarkdown renders recent failures');
+assert(summaryMd.includes('| Denials | Retries | Thinking |'), 'renderSummaryMarkdown includes Denials, Retries, and Thinking columns');
+
+const claudeStream = parseClaudeStreamJson([
+  JSON.stringify({ type: 'system', subtype: 'api_retry', error_status: 529, retry_delay_ms: 500 }),
+  JSON.stringify({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'step' }, { type: 'text', text: 'OK 120' }] } }),
+  JSON.stringify({ type: 'result', result: 'OK 120', duration_api_ms: 4200, num_turns: 2, permission_denials: [{ tool_name: 'Read' }] })
+].join('\n'), '');
+assert(claudeStream.retries === 1 && claudeStream.retryNotes[0].includes('529'), 'parseClaudeStreamJson tracks api_retry count and status');
+assert(claudeStream.permissionDenials === 1 && claudeStream.denialTools[0] === 'Read', 'parseClaudeStreamJson tracks permission_denials');
+assert(claudeStream.thinkingPresent === true && claudeStream.apiDurationSec === 4.2, 'parseClaudeStreamJson detects thinking block and API duration');
+assert(claudeStream.finalText === 'OK 120', 'parseClaudeStreamJson captures final result text');
+
+const codexOut = parseCodexJsonl([
+  JSON.stringify({ type: 'item.completed', item: { type: 'error', message: 'Model metadata for gpt-6.3-astra not found.' } }),
+  JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 50, reasoning_output_tokens: 12 } })
+].join('\n'), '2026-12-22T00:37:53Z ERROR codex_core::util: OutputTextDelta without active item\n');
+assert(codexOut.diagnostics.length === 2, 'parseCodexJsonl captures JSONL error items and stderr ERROR lines');
+assert(codexOut.diagnostics[0].includes('OutputTextDelta'), 'parseCodexJsonl prioritizes stderr ERROR lines ahead of metadata warnings');
+assert(codexOut.reasoningTokens === 12, 'parseCodexJsonl reads reasoning_output_tokens');
 
 console.log(`\n---------------------------------------`);
 console.log(`Test Results: ${passed} Passed, ${failed} Failed`);
