@@ -38,19 +38,22 @@ export function configureClaude(configPath, urls, apiKey, dryRun = false, models
   }
 
   if (Array.isArray(models) && models.length > 0) {
+    const nextModelSettings = {};
     for (const m of models) {
       const id = String(m.id || m.slug || m).replace(/\[1m\]$/i, '');
-      if (!settings.modelSettings[id]) {
-        settings.modelSettings[id] = { effortLevel: 'medium' };
-      }
+      const existing = settings.modelSettings[id];
+      nextModelSettings[id] = existing && typeof existing === 'object'
+        ? { ...existing, effortLevel: existing.effortLevel || 'medium' }
+        : { effortLevel: 'medium' };
     }
-  }
-
-  for (const defaultId of ['claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5.2']) {
-    if (!settings.modelSettings[defaultId]) {
-      settings.modelSettings[defaultId] = { effortLevel: 'medium' };
-    } else if (!settings.modelSettings[defaultId].effortLevel) {
-      settings.modelSettings[defaultId].effortLevel = 'medium';
+    settings.modelSettings = nextModelSettings;
+  } else {
+    for (const defaultId of ['claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5.2']) {
+      if (!settings.modelSettings[defaultId]) {
+        settings.modelSettings[defaultId] = { effortLevel: 'medium' };
+      } else if (!settings.modelSettings[defaultId].effortLevel) {
+        settings.modelSettings[defaultId].effortLevel = 'medium';
+      }
     }
   }
 
