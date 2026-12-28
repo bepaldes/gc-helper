@@ -3,12 +3,10 @@ import path from 'node:path';
 import os from 'node:os';
 
 export const OPEN_DESIGN_ROUTE_MODELS = [
-  'claude-opus-5-5',
-  'claude-sonnet-5',
+  'claude-opus-5-6',
   'claude-sonnet-5-5',
   'claude-fable-5.2',
-  'gpt-6-astra',
-  'z-ai/glm-5.3',
+  'gpt-6.3-astra',
   'claude-opus-4-6',
   'claude-sonnet-4-6'
 ];
@@ -125,12 +123,12 @@ export function configureOpenDesign(configPath, urls, apiKey, dryRun = false, op
     : {};
   const claudeModelCfg = sanitizeObjectKeys(existingModels.claude, ALLOWED_MODEL_KEYS);
   if (!claudeModelCfg.model) {
-    claudeModelCfg.model = 'claude-opus-5-5';
+    claudeModelCfg.model = 'claude-opus-5-6';
   }
 
   const codexModelCfg = sanitizeObjectKeys(existingModels.codex, ALLOWED_MODEL_KEYS);
   if (!codexModelCfg.model) {
-    codexModelCfg.model = 'gpt-6-astra';
+    codexModelCfg.model = 'gpt-6.3-astra';
   }
   if (!codexModelCfg.reasoning) {
     codexModelCfg.reasoning = 'high';

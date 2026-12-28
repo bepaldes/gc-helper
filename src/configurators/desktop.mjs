@@ -156,12 +156,10 @@ export function configureClaudeDesktop(configPath, urls, apiKey, dryRun = false,
     inferenceModels: (Array.isArray(models) && models.length > 0)
       ? models.map(m => String(m.id || m.slug || m).replace(/\[1m\]$/i, ''))
       : [
-          'claude-opus-5-5',
-          'claude-sonnet-5',
+          'claude-opus-5-6',
           'claude-sonnet-5-5',
           'claude-fable-5.2',
-          'gpt-6-astra',
-          'z-ai/glm-5.3'
+          'gpt-6.3-astra'
         ]
   };
 

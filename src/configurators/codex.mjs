@@ -73,12 +73,10 @@ function buildCodexModelEntry(slug, displayName, priority, contextWindow = null,
 
 export const DEFAULT_GHOSTCLI_MODELS = {
   models: [
-    buildCodexModelEntry('gpt-6-astra', 'GPT-6 Astra', 1, 256000),
-    buildCodexModelEntry('claude-sonnet-5', 'Claude Sonnet 5', 2, 256000),
-    buildCodexModelEntry('claude-sonnet-5-5', 'Claude Sonnet 5.5', 3, 256000),
-    buildCodexModelEntry('claude-opus-5-5', 'Claude Opus 5.5', 4, 256000),
-    buildCodexModelEntry('claude-fable-5.2', 'Claude Fable 5.2', 5, 256000),
-    buildCodexModelEntry('z-ai/glm-5.3', 'GLM 5.3', 6, 1000000)
+    buildCodexModelEntry('gpt-6.3-astra', 'GPT 6.3 Astra', 1, 256000),
+    buildCodexModelEntry('claude-sonnet-5-5', 'Claude Sonnet 5.5', 2, 256000),
+    buildCodexModelEntry('claude-opus-5-6', 'Claude Opus 5.6', 3, 256000),
+    buildCodexModelEntry('claude-fable-5.2', 'Claude Fable 5.2', 4, 256000)
   ]
 };
 
@@ -186,7 +184,7 @@ export function configureCodex(configPath, urls, apiKey, dryRun = false, catalog
   rootPart = rootPart.replace(/^\s*base_url\s*=.*(\r?\n)?/gm, '');
 
   if (!/^\s*model\s*=/m.test(rootPart)) {
-    rootPart = `model = "gpt-6-astra"\n` + rootPart;
+    rootPart = `model = "gpt-6.3-astra"\n` + rootPart;
   }
 
   if (/^\s*model_provider\s*=/m.test(rootPart)) {

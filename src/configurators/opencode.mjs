@@ -31,13 +31,11 @@ export function configureOpenCode(configPath, urls, apiKey, dryRun = false, mode
       if (ctx > maxProviderCtx) maxProviderCtx = ctx;
     }
   } else {
-    modelsMap['claude-opus-5-5'] = { context_window: 256000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
-    modelsMap['claude-sonnet-5'] = { context_window: 256000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
+    modelsMap['claude-opus-5-6'] = { context_window: 256000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
     modelsMap['claude-sonnet-5-5'] = { context_window: 256000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
     modelsMap['claude-fable-5.2'] = { context_window: 256000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
-    modelsMap['gpt-6-astra'] = { context_window: 256000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
-    modelsMap['z-ai/glm-5.3'] = { context_window: 1000000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
-    maxProviderCtx = 1000000;
+    modelsMap['gpt-6.3-astra'] = { context_window: 256000, max_tokens: DEFAULT_MAX_OUTPUT_TOKENS };
+    maxProviderCtx = 256000;
   }
 
   if (!config.providers) config.providers = {};

@@ -48,7 +48,7 @@ export function configureClaude(configPath, urls, apiKey, dryRun = false, models
     }
     settings.modelSettings = nextModelSettings;
   } else {
-    for (const defaultId of ['claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5.2']) {
+    for (const defaultId of ['claude-opus-5-6', 'claude-sonnet-5-5', 'claude-fable-5.2', 'claude-gpt-6.3-astra']) {
       if (!settings.modelSettings[defaultId]) {
         settings.modelSettings[defaultId] = { effortLevel: 'medium' };
       } else if (!settings.modelSettings[defaultId].effortLevel) {

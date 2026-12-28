@@ -22,7 +22,7 @@ export function configureOpenClaw(configPath, urls, apiKey, dryRun = false) {
 
   config.base_url = urls.openaiUrl;
   config.api_key = apiKey;
-  if (!config.model) config.model = 'claude-sonnet-5';
+  if (!config.model) config.model = 'claude-sonnet-5-5';
   config.context_window = resolveModelContextWindow(config.model, config.context_window);
   config.max_output_tokens = Math.min(Number(config.max_output_tokens) || DEFAULT_MAX_OUTPUT_TOKENS, config.context_window);
 

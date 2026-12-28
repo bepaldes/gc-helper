@@ -281,7 +281,7 @@ export function inspectHarnessContext(id, configPath) {
     if (id === 'openclaw') {
       const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       const ctx = Number(cfg.context_window) || 0;
-      const limitOk = isClaudeModel(cfg.model || 'claude-sonnet-5')
+      const limitOk = isClaudeModel(cfg.model || 'claude-sonnet-5-5')
         ? (ctx > 0 && ctx <= CLAUDE_MAX_CONTEXT_WINDOW)
         : ctx > 0;
       return limitOk
@@ -350,8 +350,8 @@ export function inspectHarnessContext(id, configPath) {
       }
       const routesDoc = JSON.parse(fs.readFileSync(routesPath, 'utf8'));
       const routes = routesDoc.routes || {};
-      const hasClaude = Boolean(routes['claude-opus-5-5'] && routes['claude-sonnet-5']);
-      const hasAstra = Boolean(routes['gpt-6-astra']);
+      const hasClaude = Boolean(routes['claude-opus-5-6'] && routes['claude-sonnet-5-5']);
+      const hasAstra = Boolean(routes['gpt-6.3-astra']);
       if (!hasClaude || !hasAstra) {
         return { ok: false, detail: 'Simultaneous Claude + Astra routes missing from model-routes.json' };
       }

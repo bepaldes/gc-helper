@@ -119,10 +119,10 @@ try {
   assert(cData.env.ANTHROPIC_API_KEY === testKey, 'Claude ANTHROPIC_API_KEY updated');
   assert(cData.env.CLAUDE_CODE_DISABLE_1M_CONTEXT === '1', 'Claude disables 1M context window (CLAUDE_CODE_DISABLE_1M_CONTEXT=1)');
   assert(cData.model === 'opus', 'Claude model defaults to opus');
-  assert(cData.modelSettings['claude-sonnet-5']?.effortLevel === 'medium', 'Default claude-sonnet-5 configured');
+  assert(cData.modelSettings['claude-opus-5-6']?.effortLevel === 'medium', 'Default claude-opus-5-6 configured');
   assert(cData.modelSettings['claude-sonnet-5-5']?.effortLevel === 'medium', 'Default claude-sonnet-5-5 configured');
-  assert(cData.modelSettings['claude-opus-5-5']?.effortLevel === 'medium', 'Default claude-opus-5-5 configured');
   assert(cData.modelSettings['claude-fable-5.2']?.effortLevel === 'medium', 'Default claude-fable-5.2 configured');
+  assert(cData.modelSettings['claude-gpt-6.3-astra']?.effortLevel === 'medium', 'Default claude-gpt-6.3-astra configured');
   assert(fs.existsSync(`${claudeFile}.bak`), 'Claude safety backup created');
 
   // Claude Code modelSettings preservation & migration
@@ -168,7 +168,7 @@ trust_level = "trusted"
 
   // Verify model and model_provider appear BEFORE [model_providers.ghostcli]
   const providerIdx = codexContent.indexOf('[model_providers.ghostcli]');
-  const modelIdx = codexContent.indexOf('model = "gpt-6-astra"');
+  const modelIdx = codexContent.indexOf('model = "gpt-6.3-astra"');
   const providerKeyIdx = codexContent.indexOf('model_provider = "ghostcli"');
   const catalogKeyIdx = codexContent.indexOf('model_catalog_json = ');
 
@@ -192,18 +192,15 @@ trust_level = "trusted"
   const expectedCatalog = path.join(tmpDir, 'ghostcli-models.json');
   assert(fs.existsSync(expectedCatalog), 'Codex ghostcli-models.json created');
   const catalogData = JSON.parse(fs.readFileSync(expectedCatalog, 'utf8'));
-  assert(Array.isArray(catalogData.models) && catalogData.models.some(m => m.slug === 'gpt-6-astra'), 'Codex catalog contains gpt-6-astra');
-  assert(catalogData.models.some(m => m.slug === 'z-ai/glm-5.3'), 'Codex catalog includes z-ai/glm-5.3');
+  assert(Array.isArray(catalogData.models) && catalogData.models.some(m => m.slug === 'gpt-6.3-astra'), 'Codex catalog contains gpt-6.3-astra');
+  assert(catalogData.models.some(m => m.slug === 'claude-opus-5-6'), 'Codex catalog includes claude-opus-5-6');
   assert(catalogData.models.some(m => m.slug === 'claude-fable-5.2'), 'Codex catalog includes claude-fable-5.2');
   const codexClaude = catalogData.models.filter(m => m.slug.startsWith('claude-'));
-  const codexAstra = catalogData.models.find(m => m.slug === 'gpt-6-astra');
-  const codexNonClaude = catalogData.models.filter(m => !m.slug.startsWith('claude-') && m.slug !== 'gpt-6-astra');
+  const codexAstra = catalogData.models.find(m => m.slug === 'gpt-6.3-astra');
   assert(codexClaude.length > 0 && codexClaude.every(m => m.context_window === 256000 && m.max_context_window === 256000), 'Codex catalog caps Claude models at 256K context');
-  assert(codexAstra?.context_window === 256000 && codexAstra?.max_context_window === 256000, 'Codex catalog caps gpt-6-astra at 256K context');
-  assert(codexNonClaude.length > 0 && codexNonClaude.every(m => m.context_window === 1000000 && m.max_context_window === 1000000), 'Codex catalog preserves 1M context for other non-Claude models');
+  assert(codexAstra?.context_window === 256000 && codexAstra?.max_context_window === 256000, 'Codex catalog caps gpt-6.3-astra at 256K context');
   assert(codexClaude.every(m => m.model_messages?.context_window === 256000), 'Codex catalog caps Claude model_messages at 256K');
-  assert(codexAstra?.model_messages?.context_window === 256000, 'Codex catalog caps gpt-6-astra model_messages at 256K');
-  assert(codexNonClaude.every(m => m.model_messages?.context_window === 1000000), 'Codex catalog preserves 1M model_messages for other non-Claude models');
+  assert(codexAstra?.model_messages?.context_window === 256000, 'Codex catalog caps gpt-6.3-astra model_messages at 256K');
   assert(!/^\s*model_context_window\s*=/m.test(codexContent), 'Codex config.toml omits global model_context_window so per-model catalog limits apply');
 
   // Verify existing 1M Claude catalog models are downgraded to 256K while non-Claude keep 1M
@@ -249,11 +246,10 @@ trust_level = "trusted"
   const hermesFile = path.join(tmpDir, 'hermes-config.yaml');
   configureHermes(hermesFile, testUrls, testKey);
   const hermesContent = fs.readFileSync(hermesFile, 'utf8');
-  assert(hermesContent.includes('default: "ghostcli/claude-opus-5-5"'), 'Hermes default model set');
+  assert(hermesContent.includes('default: "ghostcli/claude-opus-5-6"'), 'Hermes default model set');
   assert(hermesContent.includes('ghostcli:'), 'Hermes provider block created');
   assert(hermesContent.includes(`base_url: "https://ghostcli.cloud/v1"`) || hermesContent.includes(`base_url: "https://ghostcli.cloud"`), 'Hermes base_url set');
-  assert(hermesContent.includes('context_length: 256000'), 'Hermes sets 256K context_length for Claude models');
-  assert(hermesContent.includes('context_length: 1000000'), 'Hermes preserves 1M context_length for non-Claude models');
+  assert(hermesContent.includes('context_length: 256000'), 'Hermes sets 256K context_length for default models');
   assert(!hermesContent.includes('[1m]'), 'Hermes omits deprecated [1m] entries');
 
   // OpenClaw
@@ -270,8 +266,8 @@ trust_level = "trusted"
   configureOpenCode(opencodeFile, testUrls, testKey);
   const ocData = JSON.parse(fs.readFileSync(opencodeFile, 'utf8'));
   assert(ocData.providers.ghostcli.base_url === 'https://ghostcli.cloud/v1', 'OpenCode provider configured');
-  assert(ocData.providers.ghostcli.models['claude-opus-5-5']?.context_window === 256000, 'OpenCode caps Claude model context_window at 256K');
-  assert(ocData.providers.ghostcli.models['z-ai/glm-5.3']?.context_window === 1000000, 'OpenCode preserves 1M context_window for non-Claude models');
+  assert(ocData.providers.ghostcli.models['claude-opus-5-6']?.context_window === 256000, 'OpenCode caps Claude model context_window at 256K');
+  assert(ocData.providers.ghostcli.models['gpt-6.3-astra']?.context_window === 256000, 'OpenCode caps gpt-6.3-astra context_window at 256K');
 
   // Oh My Pi (omp)
   const ompFile = path.join(tmpDir, 'omp.json');
@@ -414,9 +410,9 @@ trust_level = "trusted"
     allLiveSpecs.find(s => s.id === 'z-ai/glm-5.3')?.contextWindow === 1000000,
     'extractModelSpecs preserves per-model context windows (256K Claude, 1M non-Claude)'
   );
-  assert(hermesContent.includes('z-ai/glm-5.3:'), 'Hermes includes live z-ai/glm-5.3');
-  assert(ocData.providers.ghostcli.models['z-ai/glm-5.3']?.context_window === 1000000, 'OpenCode includes live z-ai/glm-5.3 at 1M');
-  assert(profileData.inferenceModels.includes('z-ai/glm-5.3'), 'Claude Desktop 3P includes live z-ai/glm-5.3');
+  assert(hermesContent.includes('gpt-6.3-astra:'), 'Hermes includes default gpt-6.3-astra');
+  assert(ocData.providers.ghostcli.models['gpt-6.3-astra']?.context_window === 256000, 'OpenCode includes default gpt-6.3-astra at 256K');
+  assert(profileData.inferenceModels.includes('gpt-6.3-astra'), 'Claude Desktop 3P includes default gpt-6.3-astra');
 
   // Open Design (Dual-Harness app-config.json + Simultaneous Claude & Astra model-routes.json)
   const openDesignFile = path.join(tmpDir, 'Open Design', 'namespaces', 'release-stable-win', 'data', 'app-config.json');
@@ -436,8 +432,8 @@ trust_level = "trusted"
   const odCfg = JSON.parse(fs.readFileSync(openDesignFile, 'utf8'));
   assert(odCfg.agentId === 'claude', 'Open Design promotes default amr agentId to claude');
   assert(odCfg.analyticsEnabled === false && odCfg.Followed === 'system', 'Open Design preserves existing user preferences');
-  assert(odCfg.agentModels?.claude?.model === 'claude-opus-5-5', 'Open Design sets default claude model to claude-opus-5-5');
-  assert(odCfg.agentModels?.codex?.model === 'gpt-6-astra' && odCfg.agentModels?.codex?.reasoning === 'high', 'Open Design sets default codex model to gpt-6-astra (high reasoning)');
+  assert(odCfg.agentModels?.claude?.model === 'claude-opus-5-6', 'Open Design sets default claude model to claude-opus-5-6');
+  assert(odCfg.agentModels?.codex?.model === 'gpt-6.3-astra' && odCfg.agentModels?.codex?.reasoning === 'high', 'Open Design sets default codex model to gpt-6.3-astra (high reasoning)');
   assert(odCfg.agentCliEnv?.claude?.ANTHROPIC_BASE_URL === 'https://ghostcli.cloud', 'Open Design sets claude ANTHROPIC_BASE_URL');
   assert(odCfg.agentCliEnv?.claude?.ANTHROPIC_AUTH_TOKEN === testKey, 'Open Design sets claude ANTHROPIC_AUTH_TOKEN');
   assert(odCfg.agentCliEnv?.claude?.ANTHROPIC_API_KEY === testKey, 'Open Design sets claude ANTHROPIC_API_KEY');
@@ -456,12 +452,10 @@ trust_level = "trusted"
   assert(Object.keys(odCfg.agentModels.codex).every(k => allowedModelKeys.has(k)), 'Open Design codex agentModels contains only schema-allowed keys');
 
   const routesCfg = JSON.parse(fs.readFileSync(mmdRoutesFile, 'utf8'));
-  assert(routesCfg.routes?.['claude-opus-5-5']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes claude-opus-5-5');
-  assert(routesCfg.routes?.['claude-sonnet-5']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes claude-sonnet-5');
+  assert(routesCfg.routes?.['claude-opus-5-6']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes claude-opus-5-6');
   assert(routesCfg.routes?.['claude-sonnet-5-5']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes claude-sonnet-5-5');
   assert(routesCfg.routes?.['claude-fable-5.2']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes claude-fable-5.2');
-  assert(routesCfg.routes?.['gpt-6-astra']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes gpt-6-astra simultaneously with Claude models');
-  assert(routesCfg.routes?.['z-ai/glm-5.3']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes live z-ai/glm-5.3');
+  assert(routesCfg.routes?.['gpt-6.3-astra']?.primary?.anthropic_base_url === 'https://ghostcli.cloud', 'MMD routes includes gpt-6.3-astra simultaneously with Claude models');
 
   const odCtxCheck = inspectHarnessContext('opendesign', openDesignFile);
   assert(odCtxCheck.ok === true && odCtxCheck.detail.includes('Claude + Astra'), 'inspectHarnessContext confirms Open Design simultaneous Claude + Astra routing');

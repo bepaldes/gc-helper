@@ -16,7 +16,7 @@ export function isClaudeModel(modelId = '') {
 
 export function isCappedContextModel(modelId = '') {
   const id = String(modelId || '').trim().replace(/\[1m\]$/i, '');
-  return /^claude-/i.test(id) || /^gpt-6-astra$/i.test(id);
+  return /^claude-/i.test(id) || /^gpt-6(\.3)?-astra$/i.test(id);
 }
 
 export function clampContextWindow(value, fallback = MAX_CONTEXT_WINDOW) {

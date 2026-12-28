@@ -22,12 +22,10 @@ export function configureHermes(configPath, urls, apiKey, dryRun = false, models
   const rawList = (Array.isArray(models) && models.length > 0)
     ? models
     : [
-        { id: 'claude-opus-5-5', contextWindow: 256000 },
-        { id: 'claude-sonnet-5', contextWindow: 256000 },
+        { id: 'claude-opus-5-6', contextWindow: 256000 },
         { id: 'claude-sonnet-5-5', contextWindow: 256000 },
         { id: 'claude-fable-5.2', contextWindow: 256000 },
-        { id: 'gpt-6-astra', contextWindow: 256000 },
-        { id: 'z-ai/glm-5.3', contextWindow: 1000000 }
+        { id: 'gpt-6.3-astra', contextWindow: 256000 }
       ];
 
   for (const m of rawList) {
@@ -43,8 +41,8 @@ export function configureHermes(configPath, urls, apiKey, dryRun = false, models
 
   const ghostBlock = `
 # GhostCLI Provider configuration added by gc-helper
-default: "ghostcli/claude-opus-5-5"
-model: "claude-opus-5-5"
+default: "ghostcli/claude-opus-5-6"
+model: "claude-opus-5-6"
 
 providers:
   ghostcli:
@@ -85,7 +83,7 @@ ${modelsBlock}
     }
     // Update default model preserving leading spaces/tabs only
     if (/^[ \t]*default:/m.test(content)) {
-      content = content.replace(/^([ \t]*)default:.*$/m, '$1default: "ghostcli/claude-opus-5-5"');
+      content = content.replace(/^([ \t]*)default:.*$/m, '$1default: "ghostcli/claude-opus-5-6"');
     }
     // Update root model section base_url if present and pointing to ghostcli
     content = content.replace(/(^[ \t]*model:\s*\r?\n(?:[ \t]+[^\r\n]+\r?\n)*?[ \t]*base_url:\s*)[^\r\n]+/m, `$1"${urls.openaiUrl}"`);
