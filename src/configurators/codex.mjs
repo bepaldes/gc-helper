@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_MAX_OUTPUT_TOKENS, resolveModelContextWindow } from '../audit.mjs';
+import { DEFAULT_MAX_OUTPUT_TOKENS, MAX_CONTEXT_WINDOW, parseMaxContext, resolveModelContextWindow } from '../audit.mjs';
 
 const BASE_INSTRUCTIONS = 'You are a coding assistant. Follow the client and user instructions. Inspect the relevant files, complete every requested requirement, use apply_patch for manual file changes, preserve unrelated work, and verify the result using available tools. Respect the client permissions and sandbox. Match tool and agent results by call ID. Report only actual verified outcomes. In patches, the first + or - is the diff prefix; every character after it is literal file content, including spaces.';
 
-function buildCodexModelEntry(slug, displayName, priority, contextWindow = null, maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS) {
-  const safeCtx = resolveModelContextWindow(slug, contextWindow);
+function buildCodexModelEntry(slug, displayName, priority, contextWindow = null, maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS, maxContext = MAX_CONTEXT_WINDOW) {
+  const safeCtx = resolveModelContextWindow(slug, contextWindow, null, maxContext);
   const safeOut = Math.min(Number(maxOutputTokens) || DEFAULT_MAX_OUTPUT_TOKENS, safeCtx);
   return {
     slug,
@@ -80,21 +80,23 @@ export const DEFAULT_GHOSTCLI_MODELS = {
   ]
 };
 
-export function buildCatalogFromModelSpecs(modelSpecs = []) {
+export function buildCatalogFromModelSpecs(modelSpecs = [], maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
   if (!Array.isArray(modelSpecs) || modelSpecs.length === 0) {
     return DEFAULT_GHOSTCLI_MODELS;
   }
   const models = modelSpecs.map((spec, idx) => {
     const slug = String(spec.id || spec.slug).replace(/\[1m\]$/i, '');
     const name = (spec.displayName || spec.display_name || slug).replace(/\s*\(1M\)$/i, '');
-    const ctx = resolveModelContextWindow(slug, spec.contextWindow || spec.context_window);
+    const ctx = resolveModelContextWindow(slug, spec.contextWindow || spec.context_window, null, cap);
     const maxOut = Math.min(Number(spec.maxOutputTokens) || Number(spec.max_output_tokens) || DEFAULT_MAX_OUTPUT_TOKENS, ctx);
-    return buildCodexModelEntry(slug, name, idx + 1, ctx, maxOut);
+    return buildCodexModelEntry(slug, name, idx + 1, ctx, maxOut, cap);
   });
   return { models };
 }
 
-export function maximizeCatalogContext(catalogData = DEFAULT_GHOSTCLI_MODELS, includeDefaults = true) {
+export function maximizeCatalogContext(catalogData = DEFAULT_GHOSTCLI_MODELS, includeDefaults = true, maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
   const models = Array.isArray(catalogData?.models) ? catalogData.models : DEFAULT_GHOSTCLI_MODELS.models;
   const normalized = models
     .filter(m => m && typeof m.slug === 'string' && !/\[1m\]$/i.test(m.slug))
@@ -105,9 +107,9 @@ export function maximizeCatalogContext(catalogData = DEFAULT_GHOSTCLI_MODELS, in
         Number(m.model_messages?.context_window) || 0,
         Number(m.model_messages?.max_context_window) || 0
       );
-      const safeCtx = resolveModelContextWindow(m.slug, rawCtx);
+      const safeCtx = resolveModelContextWindow(m.slug, rawCtx, null, cap);
       const safeOut = Math.min(Number(m.max_output_tokens) || DEFAULT_MAX_OUTPUT_TOKENS, safeCtx);
-      const base = buildCodexModelEntry(m.slug, m.display_name || m.slug, m.priority ?? (idx + 1), safeCtx, safeOut);
+      const base = buildCodexModelEntry(m.slug, m.display_name || m.slug, m.priority ?? (idx + 1), safeCtx, safeOut, cap);
       return {
         ...base,
         ...m,
@@ -134,7 +136,7 @@ export function maximizeCatalogContext(catalogData = DEFAULT_GHOSTCLI_MODELS, in
   return { models: normalized };
 }
 
-export function writeModelCatalog(catalogPath, catalogData = DEFAULT_GHOSTCLI_MODELS, dryRun = false, includeDefaults = true) {
+export function writeModelCatalog(catalogPath, catalogData = DEFAULT_GHOSTCLI_MODELS, dryRun = false, includeDefaults = true, maxContext = MAX_CONTEXT_WINDOW) {
   if (dryRun) return catalogPath;
   const dir = path.dirname(catalogPath);
   if (!fs.existsSync(dir)) {
@@ -149,12 +151,12 @@ export function writeModelCatalog(catalogPath, catalogData = DEFAULT_GHOSTCLI_MO
       }
     } catch {}
   }
-  const normalized = maximizeCatalogContext(sourceData, includeDefaults);
+  const normalized = maximizeCatalogContext(sourceData, includeDefaults, maxContext);
   fs.writeFileSync(catalogPath, JSON.stringify(normalized, null, 2) + '\n');
   return catalogPath;
 }
 
-export function configureCodex(configPath, urls, apiKey, dryRun = false, catalogPath = null, models = null) {
+export function configureCodex(configPath, urls, apiKey, dryRun = false, catalogPath = null, models = null, maxContext = MAX_CONTEXT_WINDOW) {
   const dir = path.dirname(configPath);
   if (!fs.existsSync(dir) && !dryRun) {
     fs.mkdirSync(dir, { recursive: true });
@@ -163,8 +165,8 @@ export function configureCodex(configPath, urls, apiKey, dryRun = false, catalog
   const resolvedCatalogPath = catalogPath || path.join(dir, 'ghostcli-models.json');
   if (!dryRun) {
     const hasExplicitModels = Array.isArray(models) && models.length > 0;
-    const catalogSource = hasExplicitModels ? buildCatalogFromModelSpecs(models) : DEFAULT_GHOSTCLI_MODELS;
-    writeModelCatalog(resolvedCatalogPath, catalogSource, dryRun, !hasExplicitModels);
+    const catalogSource = hasExplicitModels ? buildCatalogFromModelSpecs(models, maxContext) : DEFAULT_GHOSTCLI_MODELS;
+    writeModelCatalog(resolvedCatalogPath, catalogSource, dryRun, !hasExplicitModels, maxContext);
   }
 
   let content = '';

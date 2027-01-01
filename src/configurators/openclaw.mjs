@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_MAX_OUTPUT_TOKENS, resolveModelContextWindow } from '../audit.mjs';
+import { DEFAULT_MAX_OUTPUT_TOKENS, MAX_CONTEXT_WINDOW, parseMaxContext, resolveModelContextWindow } from '../audit.mjs';
 
-export function configureOpenClaw(configPath, urls, apiKey, dryRun = false) {
+export function configureOpenClaw(configPath, urls, apiKey, dryRun = false, maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
   const dir = path.dirname(configPath);
   if (!fs.existsSync(dir) && !dryRun) {
     fs.mkdirSync(dir, { recursive: true });
@@ -23,7 +24,7 @@ export function configureOpenClaw(configPath, urls, apiKey, dryRun = false) {
   config.base_url = urls.openaiUrl;
   config.api_key = apiKey;
   if (!config.model) config.model = 'claude-sonnet-5-5';
-  config.context_window = resolveModelContextWindow(config.model, config.context_window);
+  config.context_window = resolveModelContextWindow(config.model, config.context_window, null, cap);
   config.max_output_tokens = Math.min(Number(config.max_output_tokens) || DEFAULT_MAX_OUTPUT_TOKENS, config.context_window);
 
   if (!dryRun) {

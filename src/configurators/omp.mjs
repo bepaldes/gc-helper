@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { MAX_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS, clampContextWindow } from '../audit.mjs';
+import { MAX_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS, clampContextWindow, parseMaxContext } from '../audit.mjs';
 
-export function configureOmp(configPath, urls, apiKey, dryRun = false) {
+export function configureOmp(configPath, urls, apiKey, dryRun = false, maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
   const dir = path.dirname(configPath);
   if (!fs.existsSync(dir) && !dryRun) {
     fs.mkdirSync(dir, { recursive: true });
@@ -24,7 +25,7 @@ export function configureOmp(configPath, urls, apiKey, dryRun = false) {
   config.models.provider = 'openai-compatible';
   config.models.base_url = urls.openaiUrl;
   config.models.api_key = apiKey;
-  config.models.context_window = clampContextWindow(config.models.context_window, MAX_CONTEXT_WINDOW);
+  config.models.context_window = clampContextWindow(config.models.context_window, cap, cap);
   config.models.max_tokens = Math.min(Number(config.models.max_tokens) || DEFAULT_MAX_OUTPUT_TOKENS, config.models.context_window);
 
   if (!dryRun) {

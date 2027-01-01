@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { ipFetch, ipFamilyFromMode, normalizeIpMode, resolveIpTargets, formatIpLabel } from './net.mjs';
-import { normalizeUrls, DEFAULT_MAX_OUTPUT_TOKENS, isClaudeModel, resolveModelContextWindow, formatContextLabel } from './audit.mjs';
+import { normalizeUrls, DEFAULT_MAX_OUTPUT_TOKENS, MAX_CONTEXT_WINDOW, isClaudeModel, parseMaxContext, resolveModelContextWindow, formatContextLabel } from './audit.mjs';
 import { detectExistingKey, detectHarnesses, detectHeimdall, detectConfiguredEndpoint } from './detect.mjs';
 import { configureCodex } from './configurators/codex.mjs';
 import { configureHermes } from './configurators/hermes.mjs';
@@ -124,7 +124,8 @@ export async function checkModelsHealth(baseUrl, apiKey, modelsList, timeoutMs =
  * Normalizes raw remote model objects into uniform per-model specifications
  * (256K cap on Claude models, API-reported context limits on other models).
  */
-export function resolveModelSpecs(modelsList = []) {
+export function resolveModelSpecs(modelsList = [], maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
   if (!Array.isArray(modelsList)) return [];
 
   const byId = new Map();
@@ -147,7 +148,7 @@ export function resolveModelSpecs(modelsList = []) {
     const rawDesc = m.description || '';
     const isEnterprise1mDesc = /1m\s+de\s+contexto|enterprise/i.test(rawDesc);
     const isEnterprise1m = is1mVariant && isEnterprise1mDesc;
-    const candidateContext = resolveModelContextWindow(id, isEnterprise1m ? 0 : rawContext);
+    const candidateContext = resolveModelContextWindow(id, isEnterprise1m ? 0 : rawContext, null, cap);
 
     const explicitOutput = Math.max(
       Number(m.max_output_tokens) || 0,
@@ -204,7 +205,8 @@ export function resolveModelSpecs(modelsList = []) {
 /**
  * Synchronizes models catalog to Heimdall agent config/models.json if present.
  */
-export function syncModelsToHeimdall(modelSpecs, dryRun = false, customHeimdallDir = null) {
+export function syncModelsToHeimdall(modelSpecs, dryRun = false, customHeimdallDir = null, maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
   const heimdall = customHeimdallDir
     ? { installed: true, dir: customHeimdallDir, modelsPath: path.join(customHeimdallDir, 'config', 'models.json') }
     : detectHeimdall();
@@ -220,7 +222,7 @@ export function syncModelsToHeimdall(modelSpecs, dryRun = false, customHeimdallD
     }
 
     const mapped = modelSpecs.map(m => {
-      const ctx = resolveModelContextWindow(m.id, m.contextWindow || m.context_window_tokens);
+      const ctx = resolveModelContextWindow(m.id, m.contextWindow || m.context_window_tokens, null, cap);
       return {
         id: m.id,
         displayName: m.displayName || m.id,
@@ -250,26 +252,27 @@ export function syncModelsToHeimdall(modelSpecs, dryRun = false, customHeimdallD
 /**
  * Synchronizes models across detected AI coding harnesses.
  */
-export function syncModelsToHarnesses(modelSpecs, harnesses, urls, apiKey, dryRun = false) {
+export function syncModelsToHarnesses(modelSpecs, harnesses, urls, apiKey, dryRun = false, maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
   const results = [];
   const targets = [
     {
       id: 'codex',
       tool: 'OpenAI Codex CLI',
       run: (h) => {
-        const res = configureCodex(h.configPath, urls, apiKey, dryRun, null, modelSpecs);
+        const res = configureCodex(h.configPath, urls, apiKey, dryRun, null, modelSpecs, cap);
         return res.catalog || res.path;
       }
     },
     {
       id: 'hermes',
       tool: 'Hermes Agent',
-      run: (h) => configureHermes(h.configPath, urls, apiKey, dryRun, modelSpecs).path
+      run: (h) => configureHermes(h.configPath, urls, apiKey, dryRun, modelSpecs, cap).path
     },
     {
       id: 'opencode',
       tool: 'OpenCode',
-      run: (h) => configureOpenCode(h.configPath, urls, apiKey, dryRun, modelSpecs).path
+      run: (h) => configureOpenCode(h.configPath, urls, apiKey, dryRun, modelSpecs, cap).path
     },
     {
       id: 'opendesign',
@@ -279,12 +282,12 @@ export function syncModelsToHarnesses(modelSpecs, harnesses, urls, apiKey, dryRu
     {
       id: 'claude',
       tool: 'Claude Code',
-      run: (h) => configureClaude(h.configPath, urls, apiKey, dryRun, modelSpecs).path
+      run: (h) => configureClaude(h.configPath, urls, apiKey, dryRun, modelSpecs, cap).path
     },
     {
       id: 'desktop',
       tool: 'Claude Desktop',
-      run: (h) => configureClaudeDesktop(h.configPath, urls, apiKey, dryRun, null, modelSpecs).path
+      run: (h) => configureClaudeDesktop(h.configPath, urls, apiKey, dryRun, null, modelSpecs, cap).path
     }
   ];
 
@@ -452,7 +455,8 @@ export async function runSyncModels(options = {}) {
     console.log(`${colors.green}✔ All ${health.liveModels.length} tested models are active and responsive!${colors.reset}\n`);
   }
 
-  const modelSpecs = resolveModelSpecs(health.liveModels);
+  const maxContext = parseMaxContext(options.maxContext, MAX_CONTEXT_WINDOW);
+  const modelSpecs = resolveModelSpecs(health.liveModels, maxContext);
 
   if (modelSpecs.length === 0) {
     console.log(`${colors.yellow}Warning: No active models discovered.${colors.reset}\n`);
@@ -477,7 +481,7 @@ export async function runSyncModels(options = {}) {
   // 2. Sync to Heimdall if present (and not opted out)
   let heimdallRes = { synced: false };
   if (options.heimdall !== false) {
-    heimdallRes = syncModelsToHeimdall(modelSpecs, options.dryRun);
+    heimdallRes = syncModelsToHeimdall(modelSpecs, options.dryRun, null, maxContext);
     if (heimdallRes.synced) {
       console.log(`${colors.green}✔ Synchronized models catalog to Heimdall (${heimdallRes.path})${colors.reset}`);
     }
@@ -485,7 +489,7 @@ export async function runSyncModels(options = {}) {
 
   // 3. Sync to all detected AI Coding Harnesses
   console.log(`\nSynchronizing models across installed AI coding harnesses...`);
-  const harnessRes = syncModelsToHarnesses(modelSpecs, harnesses, urls, detectedKey, options.dryRun);
+  const harnessRes = syncModelsToHarnesses(modelSpecs, harnesses, urls, detectedKey, options.dryRun, maxContext);
   for (const hr of harnessRes) {
     if (hr.ok) {
       console.log(`  ${colors.green}✔ ${hr.tool}:${colors.reset} Catalog synchronized (${colors.dim}${hr.path}${colors.reset})`);

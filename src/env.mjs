@@ -6,7 +6,8 @@ import { execSync } from 'node:child_process';
 const userHome = os.homedir();
 const isWin = process.platform === 'win32';
 
-export function configureEnvironmentVariables(urls, apiKey, dryRun = false) {
+export function configureEnvironmentVariables(urls, apiKey, dryRun = false, maxContext = 256000) {
+  const disable1m = Number(maxContext) >= 1000000 ? '0' : '1';
   const vars = {
     ANTHROPIC_BASE_URL: urls.claudeUrl,
     ANTHROPIC_API_KEY: apiKey,
@@ -14,7 +15,7 @@ export function configureEnvironmentVariables(urls, apiKey, dryRun = false) {
     OPENAI_API_KEY: apiKey,
     GHOSTCLI_API_KEY: apiKey,
     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
-    CLAUDE_CODE_DISABLE_1M_CONTEXT: '1'
+    CLAUDE_CODE_DISABLE_1M_CONTEXT: disable1m
   };
 
   const results = {

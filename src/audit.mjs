@@ -7,8 +7,28 @@
 import { ipFetch, ipFamilyFromMode, normalizeIpMode } from './net.mjs';
 
 export const MAX_CONTEXT_WINDOW = 256000;
+export const MAX_CONTEXT_WINDOW_1M = 1000000;
 export const CLAUDE_MAX_CONTEXT_WINDOW = 256000;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 128000;
+
+export function parseMaxContext(value, fallback = MAX_CONTEXT_WINDOW) {
+  if (value === null || value === undefined || value === '') return fallback;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value >= MAX_CONTEXT_WINDOW_1M ? MAX_CONTEXT_WINDOW_1M : MAX_CONTEXT_WINDOW;
+  }
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === '1m' || normalized === '1000k' || normalized === '1000' || normalized === '1000000' || normalized === '1048576') {
+    return MAX_CONTEXT_WINDOW_1M;
+  }
+  if (normalized === '256k' || normalized === '256' || normalized === '256000' || normalized === '262144') {
+    return MAX_CONTEXT_WINDOW;
+  }
+  const num = Number(normalized);
+  if (Number.isFinite(num) && num > 0) {
+    return num >= 500000 ? MAX_CONTEXT_WINDOW_1M : MAX_CONTEXT_WINDOW;
+  }
+  return fallback;
+}
 
 export function isClaudeModel(modelId = '') {
   return /^claude-/i.test(String(modelId || '').trim());
@@ -19,15 +39,25 @@ export function isCappedContextModel(modelId = '') {
   return /^claude-/i.test(id) || /^gpt-6(\.3)?-astra$/i.test(id);
 }
 
-export function clampContextWindow(value, fallback = MAX_CONTEXT_WINDOW) {
+export function clampContextWindow(value, fallback = MAX_CONTEXT_WINDOW, maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
   const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return fallback;
-  return Math.min(num, MAX_CONTEXT_WINDOW);
+  if (!Number.isFinite(num) || num <= 0) return Math.min(fallback, cap);
+  return Math.min(num, cap);
 }
 
-export function resolveModelContextWindow(modelId, value, fallback = null) {
+export function resolveModelContextWindow(modelId, value, fallback = null, maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
+  if (cap >= MAX_CONTEXT_WINDOW_1M) {
+    const defaultFallback = fallback ?? MAX_CONTEXT_WINDOW_1M;
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) {
+      return Math.min(defaultFallback, MAX_CONTEXT_WINDOW_1M);
+    }
+    return Math.min(num, MAX_CONTEXT_WINDOW_1M);
+  }
   const capped = isCappedContextModel(modelId);
-  const defaultFallback = fallback ?? (capped ? CLAUDE_MAX_CONTEXT_WINDOW : 1000000);
+  const defaultFallback = fallback ?? (capped ? CLAUDE_MAX_CONTEXT_WINDOW : MAX_CONTEXT_WINDOW_1M);
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) {
     return capped ? Math.min(defaultFallback, CLAUDE_MAX_CONTEXT_WINDOW) : defaultFallback;
@@ -75,7 +105,8 @@ export function isOfflineModel(modelId = '', offlineFilter = null) {
   return false;
 }
 
-export function extractModelSpecs(data = {}, offlineFilter = null) {
+export function extractModelSpecs(data = {}, offlineFilter = null, maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
   const combined = [
     ...(Array.isArray(data.data) ? data.data : []),
     ...(Array.isArray(data.models) ? data.models : [])
@@ -99,7 +130,7 @@ export function extractModelSpecs(data = {}, offlineFilter = null) {
       Number(m.model_messages?.max_context_window) || 0
     );
     const isEnterprise1m = is1mVariant && /enterprise/i.test(m.description || '');
-    const candidateContext = resolveModelContextWindow(id, isEnterprise1m ? 0 : rawContext);
+    const candidateContext = resolveModelContextWindow(id, isEnterprise1m ? 0 : rawContext, null, cap);
     const explicitOutput = Math.max(
       Number(m.max_output_tokens) || 0,
       Number(m.max_tokens) || 0

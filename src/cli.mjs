@@ -2,7 +2,7 @@
  * GC-Helper — Main Interactive CLI Wizard & Command Router
  */
 
-import { normalizeUrls, probeEndpoint, formatContextLabel } from './audit.mjs';
+import { normalizeUrls, probeEndpoint, formatContextLabel, parseMaxContext, MAX_CONTEXT_WINDOW } from './audit.mjs';
 import { formatIpLabel, normalizeIpMode, resolveIpTargets } from './net.mjs';
 import { detectHarnesses, detectExistingKey, isConfigured, detectConfiguredEndpoint } from './detect.mjs';
 import { configureClaude } from './configurators/claude.mjs';
@@ -64,6 +64,8 @@ export function parseArgs(args) {
     reconfigure: false,
     heimdall: true,
     ipMode: 'auto',
+    maxContext: MAX_CONTEXT_WINDOW,
+    contextExplicit: false,
     hasArgs: args.length > 0
   };
 
@@ -87,6 +89,9 @@ export function parseArgs(args) {
       options.command = 'setup';
     } else if (arg === '--reconfigure' || arg === 'reconfigure' || arg === '--force' || arg === '-f') {
       options.reconfigure = true;
+    } else if ((arg === '--context' || arg === '--max-context') && args[i + 1]) {
+      options.maxContext = parseMaxContext(args[++i], MAX_CONTEXT_WINDOW);
+      options.contextExplicit = true;
     } else if (arg === '--no-heimdall') {
       options.heimdall = false;
     } else if (arg === 'help' || arg === '--help' || arg === '-h') {
@@ -169,6 +174,7 @@ ${colors.bold}OPTIONS:${colors.reset}
   ${colors.yellow}--key <key>${colors.reset}          GhostCLI API Key (gcli_...)
   ${colors.yellow}--mode <mode>${colors.reset}        Persistence mode: ${colors.bold}both${colors.reset} (default), ${colors.bold}config${colors.reset}, or ${colors.bold}env${colors.reset}
   ${colors.yellow}--tools <list>${colors.reset}       Comma-separated tools to configure: claude, codex, hermes, openclaw, opencode, omp, vscode, desktop, opendesign, all
+  ${colors.yellow}--context <size>${colors.reset}     Max context window: ${colors.bold}256k${colors.reset} (default) or ${colors.bold}1m${colors.reset} / ${colors.bold}1000k${colors.reset}
   ${colors.yellow}--reconfigure, --force${colors.reset} Force re-prompting for Base URL and API Key
   ${colors.yellow}-4, --ipv4${colors.reset}           Force IPv4 for API & model validation
   ${colors.yellow}-6, --ipv6${colors.reset}           Force IPv6 for API & model validation
@@ -251,26 +257,27 @@ export async function runAudit(options = {}) {
   console.log('');
 }
 
-export function applyDeployment(selectedTools, harnesses, urls, apiKey, mode = 'both', dryRun = false, models = null) {
-  console.log(`\n${colors.bold}${colors.cyan}=== Applying Configurations ${dryRun ? '(DRY RUN)' : ''} ===${colors.reset}\n`);
+export function applyDeployment(selectedTools, harnesses, urls, apiKey, mode = 'both', dryRun = false, models = null, maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
+  console.log(`\n${colors.bold}${colors.cyan}=== Applying Configurations ${dryRun ? '(DRY RUN)' : ''} [max context: ${formatContextLabel(cap)}] ===${colors.reset}\n`);
 
   if (mode === 'both' || mode === 'env') {
     console.log(`Injecting persistent environment variables...`);
-    const envRes = configureEnvironmentVariables(urls, apiKey, dryRun);
+    const envRes = configureEnvironmentVariables(urls, apiKey, dryRun, cap);
     console.log(`  ${colors.green}✔ Environment applied:${colors.reset} ANTHROPIC_BASE_URL, OPENAI_BASE_URL, GHOSTCLI_API_KEY`);
     envRes.persistedTo.forEach(p => console.log(`    ${colors.dim}Saved to: ${p}${colors.reset}`));
   }
 
   if (mode === 'both' || mode === 'config') {
     const toolMap = {
-      claude: { name: 'Claude Code', fn: (cp, u, k, d) => configureClaude(cp, u, k, d, models) },
-      codex: { name: 'OpenAI Codex CLI', fn: (cp, u, k, d) => configureCodex(cp, u, k, d, null, models) },
-      hermes: { name: 'Hermes Agent', fn: (cp, u, k, d) => configureHermes(cp, u, k, d, models) },
-      openclaw: { name: 'OpenClaw', fn: configureOpenClaw },
-      opencode: { name: 'OpenCode', fn: (cp, u, k, d) => configureOpenCode(cp, u, k, d, models) },
-      omp: { name: 'Oh My Pi (omp)', fn: configureOmp },
-      vscode: { name: 'Visual Studio Code', fn: configureVsCode },
-      desktop: { name: 'Claude Desktop App', fn: (cp, u, k, d) => configureClaudeDesktop(cp, u, k, d, null, models) },
+      claude: { name: 'Claude Code', fn: (cp, u, k, d) => configureClaude(cp, u, k, d, models, cap) },
+      codex: { name: 'OpenAI Codex CLI', fn: (cp, u, k, d) => configureCodex(cp, u, k, d, null, models, cap) },
+      hermes: { name: 'Hermes Agent', fn: (cp, u, k, d) => configureHermes(cp, u, k, d, models, cap) },
+      openclaw: { name: 'OpenClaw', fn: (cp, u, k, d) => configureOpenClaw(cp, u, k, d, cap) },
+      opencode: { name: 'OpenCode', fn: (cp, u, k, d) => configureOpenCode(cp, u, k, d, models, cap) },
+      omp: { name: 'Oh My Pi (omp)', fn: (cp, u, k, d) => configureOmp(cp, u, k, d, cap) },
+      vscode: { name: 'Visual Studio Code', fn: (cp, u, k, d) => configureVsCode(cp, u, k, d, cap) },
+      desktop: { name: 'Claude Desktop App', fn: (cp, u, k, d) => configureClaudeDesktop(cp, u, k, d, null, models, cap) },
       opendesign: { name: 'Open Design', fn: (cp, u, k, d) => configureOpenDesign(cp, u, k, d, {}, models) }
     };
 
@@ -561,8 +568,22 @@ export async function runSetup(options = {}) {
     });
   }
 
-  // Step 6: Execute Configuration
+  // Step 5.5: Max Context Window Selection
+  let maxContext = parseMaxContext(options.maxContext, MAX_CONTEXT_WINDOW);
+  if (!options.yes && !options.contextExplicit) {
+    console.log('');
+    maxContext = await tuiSelect({
+      title: 'Step 6: Max Context Window',
+      options: [
+        { value: 256000, label: '256K (Safe Default)', hint: 'Lower latency & broad compatibility' },
+        { value: 1000000, label: '1M / 1000K (Extended)', hint: 'Full GhostCLI 1M window' }
+      ],
+      defaultIndex: 0
+    });
+  }
+
+  // Step 7: Execute Configuration
   const cached = readModelsCache();
   const models = probedModels || ((cached && Array.isArray(cached.models)) ? cached.models : null);
-  applyDeployment(selectedTools, latestHarnesses, urls, apiKey, mode, options.dryRun, models);
+  applyDeployment(selectedTools, latestHarnesses, urls, apiKey, mode, options.dryRun, models, maxContext);
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export function configureClaude(configPath, urls, apiKey, dryRun = false, models = null) {
+export function configureClaude(configPath, urls, apiKey, dryRun = false, models = null, maxContext = 256000) {
   const dir = path.dirname(configPath);
   if (!fs.existsSync(dir) && !dryRun) {
     fs.mkdirSync(dir, { recursive: true });
@@ -23,7 +23,7 @@ export function configureClaude(configPath, urls, apiKey, dryRun = false, models
   settings.env.ANTHROPIC_BASE_URL = urls.claudeUrl;
   settings.env.ANTHROPIC_API_KEY = apiKey;
   settings.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = '1';
-  settings.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '1';
+  settings.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = Number(maxContext) >= 1000000 ? '0' : '1';
 
   if (!settings.modelSettings || typeof settings.modelSettings !== 'object') {
     settings.modelSettings = {};

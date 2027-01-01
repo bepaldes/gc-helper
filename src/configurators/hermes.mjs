@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { CLAUDE_MAX_CONTEXT_WINDOW, isClaudeModel, resolveModelContextWindow } from '../audit.mjs';
+import { CLAUDE_MAX_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW, isClaudeModel, parseMaxContext, resolveModelContextWindow } from '../audit.mjs';
 
-export function configureHermes(configPath, urls, apiKey, dryRun = false, models = null) {
+export function configureHermes(configPath, urls, apiKey, dryRun = false, models = null, maxContext = MAX_CONTEXT_WINDOW) {
+  const cap = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
   const dir = path.dirname(configPath);
   if (!fs.existsSync(dir) && !dryRun) {
     fs.mkdirSync(dir, { recursive: true });
@@ -30,7 +31,7 @@ export function configureHermes(configPath, urls, apiKey, dryRun = false, models
 
   for (const m of rawList) {
     const baseId = String(m.id || m.slug || m).replace(/\[1m\]$/i, '');
-    const ctx = resolveModelContextWindow(baseId, m.contextWindow || m.context_window_tokens);
+    const ctx = resolveModelContextWindow(baseId, m.contextWindow || m.context_window_tokens, null, cap);
     if (!seenIds.has(baseId)) {
       seenIds.add(baseId);
       uniqueModelEntries.push(`      ${baseId}:\n        context_length: ${ctx}`);
@@ -62,13 +63,15 @@ ${modelsBlock}
       // Ensure base_url under ghostcli uses openaiUrl (https://ghostcli.cloud/v1)
       content = content.replace(/(ghostcli:\s*\r?\n(?:[ \t]+[^\r\n]+\r?\n)*?[ \t]*base_url:\s*)[^\r\n]+/m, `$1"${urls.openaiUrl}"`);
 
-      // Cap Claude model context_length values exceeding 256K while preserving non-Claude model limits
-      content = content.replace(/^([ \t]+)(claude-[^\s:]+):\s*(\r?\n)([ \t]*context_length:\s*)(\d+)/gim, (match, indent, modelId, nl, prefix, val) => {
-        const num = Number(val);
-        return (isClaudeModel(modelId) && (num > CLAUDE_MAX_CONTEXT_WINDOW || num <= 0))
-          ? `${indent}${modelId}:${nl}${prefix}${CLAUDE_MAX_CONTEXT_WINDOW}`
-          : match;
-      });
+      // Cap Claude model context_length values exceeding the chosen cap
+      if (cap <= CLAUDE_MAX_CONTEXT_WINDOW) {
+        content = content.replace(/^([ \t]+)(claude-[^\s:]+):\s*(\r?\n)([ \t]*context_length:\s*)(\d+)/gim, (match, indent, modelId, nl, prefix, val) => {
+          const num = Number(val);
+          return (isClaudeModel(modelId) && (num > cap || num <= 0))
+            ? `${indent}${modelId}:${nl}${prefix}${cap}`
+            : match;
+        });
+      }
       // Strip deprecated [1m] entries under models: if present
       content = content.replace(/^[ \t]+[^\r\n]+\[1m\]:\s*\r?\n(?:[ \t]+context_length:\s*\d+\s*\r?\n?)?/gim, '');
       if (Array.isArray(models) && models.length > 0) {

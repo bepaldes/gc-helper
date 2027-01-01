@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
-import { normalizeUrls, probeEndpoint, extractModelSpecs } from '../src/audit.mjs';
+import { normalizeUrls, probeEndpoint, extractModelSpecs, parseMaxContext, resolveModelContextWindow } from '../src/audit.mjs';
 import { parseArgs } from '../src/cli.mjs';
 import { normalizeIpMode, resolveIpTargets, ipFamilyFromMode, formatIpLabel } from '../src/net.mjs';
 import { testSingleModel, runTestAllModels, deduplicateModelsByHighestContext } from '../src/test-models.mjs';
@@ -942,6 +942,36 @@ const codexOut = parseCodexJsonl([
 assert(codexOut.diagnostics.length === 2, 'parseCodexJsonl captures JSONL error items and stderr ERROR lines');
 assert(codexOut.diagnostics[0].includes('OutputTextDelta'), 'parseCodexJsonl prioritizes stderr ERROR lines ahead of metadata warnings');
 assert(codexOut.reasoningTokens === 12, 'parseCodexJsonl reads reasoning_output_tokens');
+
+console.log('\n[Test Suite 10: User-Selectable Max Context (256K vs 1M)]');
+assert(parseMaxContext('256k') === 256000, 'parseMaxContext("256k") -> 256000');
+assert(parseMaxContext('1000k') === 1000000, 'parseMaxContext("1000k") -> 1000000');
+assert(parseMaxContext('1m') === 1000000, 'parseMaxContext("1m") -> 1000000');
+assert(parseArgs(['--context', '1m']).maxContext === 1000000, 'parseArgs --context 1m sets maxContext 1000000');
+assert(parseArgs(['--context', '1000k']).maxContext === 1000000, 'parseArgs --context 1000k sets maxContext 1000000');
+assert(parseArgs(['--context', '256k']).maxContext === 256000, 'parseArgs --context 256k sets maxContext 256000');
+assert(resolveModelContextWindow('claude-opus-5-6', 1000000, null, 256000) === 256000, 'resolveModelContextWindow clamps Claude to 256K when maxContext=256000');
+assert(resolveModelContextWindow('claude-opus-5-6', 1000000, null, 1000000) === 1000000, 'resolveModelContextWindow allows Claude 1M when maxContext=1000000');
+assert(resolveModelContextWindow('gpt-6.3-astra', 1000000, null, 256000) === 256000, 'resolveModelContextWindow clamps gpt-6.3-astra to 256K when maxContext=256000');
+assert(resolveModelContextWindow('gpt-6.3-astra', 1000000, null, 1000000) === 1000000, 'resolveModelContextWindow allows gpt-6.3-astra 1M when maxContext=1000000');
+
+const ctxTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-helper-ctx-'));
+try {
+  const c1mPath = path.join(ctxTmpDir, 'claude-1m.json');
+  configureClaude(c1mPath, { claudeUrl: 'https://ghostcli.cloud' }, 'gcli_test', false, null, 1000000);
+  const c1m = JSON.parse(fs.readFileSync(c1mPath, 'utf8'));
+  assert(c1m.env.CLAUDE_CODE_DISABLE_1M_CONTEXT === '0', 'configureClaude sets CLAUDE_CODE_DISABLE_1M_CONTEXT=0 when maxContext=1000000');
+
+  const x1mPath = path.join(ctxTmpDir, 'codex-1m.toml');
+  configureCodex(x1mPath, { openaiUrl: 'https://ghostcli.cloud/v1' }, 'gcli_test', false, null, [
+    { id: 'claude-opus-5-6', displayName: 'Claude Opus 5.6', contextWindow: 1000000, maxOutputTokens: 128000 },
+    { id: 'kimi-k3.1-pro', displayName: 'Kimi K3.1 Pro', contextWindow: 1000000, maxOutputTokens: 128000 }
+  ], 1000000);
+  const xCat = JSON.parse(fs.readFileSync(path.join(ctxTmpDir, 'ghostcli-models.json'), 'utf8'));
+  assert(xCat.models.every(m => m.context_window === 1000000 && m.max_context_window === 1000000), 'configureCodex preserves 1M context when maxContext=1000000');
+} finally {
+  fs.rmSync(ctxTmpDir, { recursive: true, force: true });
+}
 
 console.log(`\n---------------------------------------`);
 console.log(`Test Results: ${passed} Passed, ${failed} Failed`);

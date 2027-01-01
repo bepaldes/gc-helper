@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { MAX_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS } from '../audit.mjs';
+import { MAX_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT_TOKENS, parseMaxContext } from '../audit.mjs';
 
 const colors = {
   reset: '\x1b[0m',
@@ -37,7 +37,8 @@ export function printDesktopWarning() {
   console.log(`  ${colors.dim}• Reversible at any time via generated safety backup (.bak) or by disabling Developer Mode.${colors.reset}`);
 }
 
-export function configureClaudeDesktop(configPath, urls, apiKey, dryRun = false, custom3pDir = null, models = null) {
+export function configureClaudeDesktop(configPath, urls, apiKey, dryRun = false, custom3pDir = null, models = null, maxContext = MAX_CONTEXT_WINDOW) {
+  const safeMaxCtx = parseMaxContext(maxContext, MAX_CONTEXT_WINDOW);
   printDesktopWarning();
 
   const dir1p = path.dirname(configPath);
@@ -149,9 +150,9 @@ export function configureClaudeDesktop(configPath, urls, apiKey, dryRun = false,
     inferenceGatewayApiKey: apiKey,
     inferenceGatewayAuthScheme: 'bearer',
     modelDiscoveryEnabled: true,
-    modelPrefer1mContext: false,
-    contextWindow: MAX_CONTEXT_WINDOW,
-    maxContextWindow: MAX_CONTEXT_WINDOW,
+    modelPrefer1mContext: safeMaxCtx >= 1000000,
+    contextWindow: safeMaxCtx,
+    maxContextWindow: safeMaxCtx,
     maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
     inferenceModels: (Array.isArray(models) && models.length > 0)
       ? models.map(m => String(m.id || m.slug || m).replace(/\[1m\]$/i, ''))
